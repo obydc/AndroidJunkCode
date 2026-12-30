@@ -12,7 +12,6 @@ appcompat = "1.8.0"
 material = "1.14.0"
 activity = "1.13.0"
 constraintlayout = "2.2.2"
-junkCode = "2.0.4"
 dexcount = "4.0.0"
 mavemPublish = "0.37.0"
 pluginPublish = "2.2.1"
@@ -33,7 +32,6 @@ androidx-constraintlayout = { group = "androidx.constraintlayout", name = "const
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
-android-junk-code = { id = "io.github.qq549631030.android-junk-code", version.ref = "junkCode" }
 dexcount = { id = "com.getkeepsafe.dexcount", version.ref = "dexcount" }
 mavemPublish = { id = "com.vanniktech.maven.publish", version.ref = "mavemPublish" }
 pluginPublish = { id = "com.gradle.plugin-publish", version.ref = "pluginPublish" }

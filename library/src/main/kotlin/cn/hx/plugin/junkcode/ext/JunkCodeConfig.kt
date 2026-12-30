@@ -38,6 +38,10 @@ open class JunkCodeConfig(@get:Internal val name: String) {
     @get:Input
     var stringCount: Int = 0
 
+    /** 默认精简内置模板。需要逐类生成时可按变体关闭，不改变自定义回调的执行次数。 */
+    @get:Input
+    var compactDefaults: Boolean = true
+
     /** 是否打乱合并后 Manifest 中 application 的直接子元素顺序。 */
     @get:Input
     var shuffleApplicationManifest: Boolean = false
@@ -86,6 +90,6 @@ open class JunkCodeConfig(@get:Internal val name: String) {
     var manifestGenerator: Action<File>? = null
 
     override fun toString(): String {
-        return "JunkCodeConfig(name='$name', packageBase='$packageBase', packageCount=$packageCount, activityCountPerPackage=$activityCountPerPackage, excludeActivityJavaFile=$excludeActivityJavaFile, otherCountPerPackage=$otherCountPerPackage, methodCountPerClass=$methodCountPerClass, resPrefix='$resPrefix', drawableCount=$drawableCount, stringCount=$stringCount, shuffleApplicationManifest=$shuffleApplicationManifest, generateObfuscationDictionary=$generateObfuscationDictionary, typeGenerator=$typeGenerator, methodGenerator=$methodGenerator, packageCreator=$packageCreator, activityCreator=$activityCreator, classNameCreator=$classNameCreator, methodNameCreator=$methodNameCreator, drawableCreator=$drawableCreator, stringCreator=$stringCreator, keepCreator=$keepCreator, proguardCreator=$proguardCreator, javaGenerator=$javaGenerator, resGenerator=$resGenerator, manifestGenerator=$manifestGenerator)"
+        return "JunkCodeConfig(name='$name', packageBase='$packageBase', packageCount=$packageCount, activityCountPerPackage=$activityCountPerPackage, excludeActivityJavaFile=$excludeActivityJavaFile, otherCountPerPackage=$otherCountPerPackage, methodCountPerClass=$methodCountPerClass, resPrefix='$resPrefix', drawableCount=$drawableCount, stringCount=$stringCount, compactDefaults=$compactDefaults, shuffleApplicationManifest=$shuffleApplicationManifest, generateObfuscationDictionary=$generateObfuscationDictionary, typeGenerator=$typeGenerator, methodGenerator=$methodGenerator, packageCreator=$packageCreator, activityCreator=$activityCreator, classNameCreator=$classNameCreator, methodNameCreator=$methodNameCreator, drawableCreator=$drawableCreator, stringCreator=$stringCreator, keepCreator=$keepCreator, proguardCreator=$proguardCreator, javaGenerator=$javaGenerator, resGenerator=$resGenerator, manifestGenerator=$manifestGenerator)"
     }
 }

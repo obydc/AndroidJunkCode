@@ -1,7 +1,37 @@
 package cn.hx.plugin.junkcode.template
 
 object ResTemplate {
-    val DRAWABLE = """<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    private const val GRADIENT_BODY = """
+    android:endX="78.5885"
+    android:endY="90.9159"
+    android:startX="48.7653"
+    android:startY="61.0927"
+    android:type="linear">
+    <item
+        android:color="#44000000"
+        android:offset="0.0" />
+    <item
+        android:color="#00000000"
+        android:offset="1.0" />"""
+
+    private const val INLINE_GRADIENT = """<gradient$GRADIENT_BODY
+</gradient>"""
+    const val GRADIENT_RESOURCE = """<gradient xmlns:android="http://schemas.android.com/apk/res/android"$GRADIENT_BODY
+</gradient>"""
+
+    val DRAWABLE = drawable(null)
+
+    fun drawable(gradientName: String?): String {
+        val fill = if (gradientName == null) {
+            """>
+        <aapt:attr name="android:fillColor">
+${INLINE_GRADIENT.prependIndent("            ")}
+        </aapt:attr>
+    </path>"""
+        } else {
+            """ android:fillColor="@color/$gradientName" />"""
+        }
+        return """<vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
@@ -11,23 +41,7 @@ object ResTemplate {
         android:fillType="evenOdd"
         android:pathData="M32,64C32,64 38.39,52.99 44.13,50.95C51.37,48.37 70.14,49.57 70.14,49.57L108.26,87.69L108,109.01L75.97,107.97L32,64Z"
         android:strokeWidth="1"
-        android:strokeColor="#00000000">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="78.5885"
-                android:endY="90.9159"
-                android:startX="48.7653"
-                android:startY="61.0927"
-                android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:strokeColor="#00000000"$fill
     <path
         android:fillColor="%s"
         android:fillType="nonZero"
@@ -35,6 +49,7 @@ object ResTemplate {
         android:strokeWidth="1"
         android:strokeColor="#00000000" />
 </vector>"""
+    }
 
     val LAYOUT_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"

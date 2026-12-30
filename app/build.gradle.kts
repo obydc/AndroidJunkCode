@@ -2,7 +2,7 @@ import cn.hx.plugin.junkcode.ext.JunkCodeConfig
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.android.junk.code)
+    id("io.github.obydc.android-junk-code")
 }
 
 if (providers.gradleProperty("DEXCOUNT_ENABLE").map(String::toBoolean).getOrElse(false)) {

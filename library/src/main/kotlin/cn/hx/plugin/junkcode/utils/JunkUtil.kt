@@ -17,6 +17,7 @@ import javax.lang.model.element.Modifier
 import kotlin.random.Random
 
 object JunkUtil {
+    private const val METHOD_TEMPLATE_COUNT = 5
     private const val OBFUSCATION_DICTIONARY_SIZE = 10_000
     private const val OBFUSCATION_DICTIONARY_FILE_NAME = "dict.txt"
 
@@ -46,8 +47,8 @@ object JunkUtil {
     /**
      * 生成随机方法
      */
-    private fun generateMethods(methodBuilder: MethodSpec.Builder) {
-        when (random.nextInt(5)) {
+    private fun generateMethod(methodBuilder: MethodSpec.Builder, template: Int) {
+        when (template) {
             0 -> {
                 methodBuilder.addStatement("long now = \$T.currentTimeMillis()", System::class.java)
                     .beginControlFlow("if (\$T.currentTimeMillis() < now)", System::class.java)
@@ -113,6 +114,8 @@ object JunkUtil {
      */
     fun generateActivity(javaDir: File, resDir: File, namespace: String, packageName: String, config: JunkCodeConfig): List<String> {
         val activityList = mutableListOf<String>()
+        val share = canShareMethods(config) && config.activityCreator == null && !config.excludeActivityJavaFile
+        var baseActivity: ClassName? = null
         for (i in 0 until config.activityCountPerPackage) {
             var className = ""
             var layoutName = ""
@@ -127,40 +130,36 @@ object JunkUtil {
             } ?: run {
                 val activityPreName = generateName(i)
                 className = activityPreName.capitalizeCompat() + "Activity"
-                layoutName = "${config.resPrefix.lowercase(Locale.getDefault())}${packageName.replace(".", "_")}_activity_${activityPreName}"
-                generateLayout(resDir, layoutName)
+                val prefix = config.resPrefix.lowercase(Locale.getDefault())
+                if (share) {
+                    // 每个变体有独立的输出目录。只共享内置且由插件自己引用的布局。
+                    layoutName = "${prefix}android_junk_code_activity"
+                    if (i == 0 && !File(resDir, "layout/$layoutName.xml").isFile) {
+                        generateLayout(resDir, layoutName)
+                    }
+                } else {
+                    layoutName = "${prefix}${packageName.replace(".", "_")}_activity_${activityPreName}"
+                    generateLayout(resDir, layoutName)
+                }
             }
             if (!config.excludeActivityJavaFile) {
                 val typeBuilder = TypeSpec.classBuilder(className)
-                typeBuilder.superclass(ClassName.get("android.app", "Activity"))
                 typeBuilder.addModifiers(Modifier.PUBLIC)
-                //onCreate方法
-                val bundleClassName = ClassName.get("android.os", "Bundle")
-                typeBuilder.addMethod(
-                    MethodSpec.methodBuilder("onCreate")
-                        .addAnnotation(
-                            Override::class.java
-                        )
-                        .addModifiers(Modifier.PROTECTED)
-                        .addParameter(bundleClassName, "savedInstanceState")
-                        .addStatement("super.onCreate(savedInstanceState)")
-                        .addStatement("setContentView(\$T.layout.${layoutName})", ClassName.get(namespace, "R"))
-                        .build()
-                )
-                //其它方法
-                config.typeGenerator?.execute(typeBuilder) ?: run {
-                    for (j in 0 until config.methodCountPerClass) {
-                        val methodName = config.methodNameCreator?.let {
-                            StringBuilder().apply {
-                                it.execute(Tuple2(j, this))
-                            }.toString()
-                        } ?: generateName(j)
-                        val methodBuilder = MethodSpec.methodBuilder(methodName)
-                        config.methodGenerator?.execute(methodBuilder) ?: run {
-                            generateMethods(methodBuilder)
-                        }
-                        typeBuilder.addMethod(methodBuilder.build())
-                    }
+                if (baseActivity == null) {
+                    typeBuilder.superclass(ClassName.get("android.app", "Activity"))
+                    typeBuilder.addMethod(
+                        MethodSpec.methodBuilder("onCreate")
+                            .addAnnotation(Override::class.java)
+                            .addModifiers(Modifier.PROTECTED)
+                            .addParameter(ClassName.get("android.os", "Bundle"), "savedInstanceState")
+                            .addStatement("super.onCreate(savedInstanceState)")
+                            .addStatement("setContentView(\$T.layout.\$L)", ClassName.get(namespace, "R"), layoutName)
+                            .build()
+                    )
+                    addMethods(typeBuilder, config, share)
+                    if (share) baseActivity = ClassName.get(packageName, className)
+                } else {
+                    typeBuilder.superclass(baseActivity)
                 }
                 val javaFile = JavaFile.builder(packageName, typeBuilder.build()).build()
                 writeJavaToFile(javaDir, javaFile)
@@ -174,6 +173,8 @@ object JunkUtil {
      * 生成java文件
      */
     fun generateJava(javaDir: File, packageName: String, config: JunkCodeConfig) {
+        val share = canShareMethods(config) && config.classNameCreator == null
+        var baseClass: ClassName? = null
         for (i in 0 until config.otherCountPerPackage) {
             val className = config.classNameCreator?.let {
                 StringBuilder().apply {
@@ -181,21 +182,39 @@ object JunkUtil {
                 }.toString()
             } ?: generateName(i).capitalizeCompat()
             val typeBuilder = TypeSpec.classBuilder(className)
-            config.typeGenerator?.execute(typeBuilder) ?: run {
-                typeBuilder.addModifiers(Modifier.PUBLIC)
-                for (j in 0 until config.methodCountPerClass) {
-                    val methodName = config.methodNameCreator?.let {
-                        StringBuilder().apply {
-                            it.execute(Tuple2(j, this))
-                        }.toString()
-                    } ?: generateName(j)
-                    val methodBuilder = MethodSpec.methodBuilder(methodName)
-                    config.methodGenerator?.execute(methodBuilder) ?: generateMethods(methodBuilder)
-                    typeBuilder.addMethod(methodBuilder.build())
-                }
+            if (config.typeGenerator == null) typeBuilder.addModifiers(Modifier.PUBLIC)
+            if (baseClass == null) {
+                addMethods(typeBuilder, config, share)
+                if (share) baseClass = ClassName.get(packageName, className)
+            } else {
+                typeBuilder.superclass(baseClass)
             }
             val javaFile = JavaFile.builder(packageName, typeBuilder.build()).build()
             writeJavaToFile(javaDir, javaFile)
+        }
+    }
+
+    // 各包首个同类声明承载默认实现。其余类只继承，既保留包内可见性，也不增加新类或跨包依赖。
+    // 自定义回调可能依赖调用次数和下标，保持原有生成路径。
+    private fun canShareMethods(config: JunkCodeConfig): Boolean =
+        config.compactDefaults && config.typeGenerator == null &&
+            config.methodGenerator == null && config.methodNameCreator == null
+
+    private fun addMethods(type: TypeSpec.Builder, config: JunkCodeConfig, compact: Boolean) {
+        config.typeGenerator?.let {
+            it.execute(type)
+            return
+        }
+        val count = if (compact) minOf(config.methodCountPerClass, METHOD_TEMPLATE_COUNT) else config.methodCountPerClass
+        for (index in 0 until count) {
+            val name = config.methodNameCreator?.let { creator ->
+                StringBuilder().apply { creator.execute(Tuple2(index, this)) }.toString()
+            } ?: generateName(index)
+            val method = MethodSpec.methodBuilder(name)
+            config.methodGenerator?.execute(method) ?: generateMethod(
+                method, if (compact) index else random.nextInt(METHOD_TEMPLATE_COUNT)
+            )
+            type.addMethod(method.build())
         }
     }
 
@@ -225,10 +244,17 @@ object JunkUtil {
                 writeStringToFile(drawableFile, drawableStr)
             }
         } ?: run {
+            val template = if (config.compactDefaults && config.drawableCount > 1) {
+                val gradientName = "${config.resPrefix.lowercase(Locale.getDefault())}android_junk_code_gradient"
+                writeStringToFile(File(resDir, "color/$gradientName.xml"), ResTemplate.GRADIENT_RESOURCE)
+                ResTemplate.drawable(gradientName)
+            } else {
+                ResTemplate.DRAWABLE
+            }
             for (i in 0 until config.drawableCount) {
                 val drawableName = "${config.resPrefix.lowercase(Locale.getDefault())}${generateName(i)}"
                 val drawableFile = File(resDir, "drawable/${drawableName}.xml")
-                val drawableStr = String.format(ResTemplate.DRAWABLE, generateColor())
+                val drawableStr = String.format(template, generateColor())
                 writeStringToFile(drawableFile, drawableStr)
             }
         }
@@ -357,13 +383,10 @@ object JunkUtil {
      * 字符串写入文件
      */
     private fun writeStringToFile(file: File, data: String) {
-        if (!file.parentFile.exists()) {
-            file.parentFile.mkdirs()
+        if (!file.parentFile.isDirectory) {
+            Files.createDirectories(file.parentFile.toPath())
         }
-        try {
-            file.writeText(data)
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        // 写入失败时终止任务，避免后续打包使用不完整的生成结果。
+        file.writeText(data)
     }
 }

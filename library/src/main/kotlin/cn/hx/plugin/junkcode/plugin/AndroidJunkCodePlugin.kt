@@ -4,6 +4,7 @@ import cn.hx.plugin.junkcode.ext.AndroidJunkCodeExt
 import cn.hx.plugin.junkcode.ext.JunkCodeConfig
 import cn.hx.plugin.junkcode.task.GenerateJunkCodeTask
 import cn.hx.plugin.junkcode.task.ManifestMergeTask
+import cn.hx.plugin.junkcode.task.registerMatrixReport
 import cn.hx.plugin.junkcode.task.ShuffleApplicationManifestTask
 import cn.hx.plugin.junkcode.utils.capitalizeCompat
 import com.android.build.api.AndroidPluginVersion
@@ -18,6 +19,10 @@ import org.gradle.api.tasks.TaskProvider
 class AndroidJunkCodePlugin : Plugin<Project> {
     override fun apply(target: Project) {
         with(target) {
+            if (target == rootProject && subprojects.isNotEmpty() && !pluginManager.hasPlugin("com.android.application")) {
+                registerMatrixReport()
+                return
+            }
             val androidJunkCodeExt = extensions.create(
                 "androidJunkCode",
                 AndroidJunkCodeExt::class.java,

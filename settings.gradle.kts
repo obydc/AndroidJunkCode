@@ -1,4 +1,5 @@
 pluginManagement {
+    includeBuild("library")
     repositories {
         mavenLocal()
         gradlePluginPortal()
@@ -25,5 +26,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "AndroidJunkCode"
-include(":library")
 include(":app")
