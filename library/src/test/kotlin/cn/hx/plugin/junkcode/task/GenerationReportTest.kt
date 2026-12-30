@@ -32,7 +32,7 @@ class GenerationReportTest {
         report.write(javaDir, resDir, output)
         val text = output.readText()
         assertTrue(text.contains("| 附加方法体 | 60 | 1 | 98.33% |"))
-        assertTrue(text.contains("| 布局控件树 | 2 | 1 | 50.00% |"))
+        assertTrue(text.contains("| 布局控件树 | 2 | 2 | 0.00% |"))
         assertTrue(text.contains("| Drawable 文件 | 0 | 0 | — |"))
     }
 

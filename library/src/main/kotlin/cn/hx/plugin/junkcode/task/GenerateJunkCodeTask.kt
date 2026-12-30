@@ -1,22 +1,24 @@
 package cn.hx.plugin.junkcode.task
 
 import cn.hx.plugin.junkcode.ext.JunkCodeConfig
+import cn.hx.plugin.junkcode.utils.FileSyncWriter
 import cn.hx.plugin.junkcode.utils.JunkUtil
 import groovy.lang.Tuple2
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.Nested
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
-import org.gradle.work.DisableCachingByDefault
 import java.io.File
+import kotlin.random.Random
 
-@DisableCachingByDefault(because = "Junk code generation can be customized by user-provided actions.")
+@CacheableTask
 abstract class GenerateJunkCodeTask : DefaultTask() {
 
     @get:Nested
@@ -24,6 +26,9 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
 
     @get:Input
     abstract val namespace: Property<String>
+
+    @get:Input
+    val generatorVersion: Int = 3
 
     @get:OutputDirectory
     abstract val javaOutputDir: DirectoryProperty
@@ -53,50 +58,120 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
 
     private val activityList = mutableListOf<String>()
 
+    init {
+        outputs.cacheIf("Default deterministic generation without custom callbacks") {
+            !config.get().hasCustomCallbacks()
+        }
+        outputs.upToDateWhen {
+            !config.get().hasCustomCallbacks()
+        }
+    }
+
     @TaskAction
     fun taskAction() {
         val junkCodeConfig = config.get()
-        require(listOf(junkCodeConfig.packageCount, junkCodeConfig.activityCountPerPackage,
-            junkCodeConfig.otherCountPerPackage, junkCodeConfig.methodCountPerClass,
-            junkCodeConfig.drawableCount, junkCodeConfig.stringCount).all { it >= 0 }) {
+        require(
+            listOf(
+                junkCodeConfig.packageCount,
+                junkCodeConfig.activityCountPerPackage,
+                junkCodeConfig.otherCountPerPackage,
+                junkCodeConfig.methodCountPerClass,
+                junkCodeConfig.drawableCount,
+                junkCodeConfig.stringCount
+            ).all { it >= 0 }
+        ) {
             "生成数量不能为负值"
         }
+
+        val ns = namespace.get()
+        val javaRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "java"))
+        val layoutRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "layout"))
+        val drawableRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "drawable"))
+        val stringRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "string"))
+        val dictRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "dict"))
+
+        val writer = FileSyncWriter()
         val report = GenerationReport(junkCodeConfig)
-        reportFile.get().asFile.delete()
-        javaOutputDir.get().asFile.deleteRecursively()
-        resOutputDir.get().asFile.deleteRecursively()
-        manifestOutputFile.get().asFile.delete()
-        proguardOutputFile.get().asFile.delete()
-        JunkUtil.obfuscationDictionaryFile(proguardOutputFile.get().asFile).delete()
         packageList.clear()
         activityList.clear()
+
         val javaDir = javaOutputDir.get().asFile
         val resDir = resOutputDir.get().asFile
-        val manifestOutputFile = manifestOutputFile.get().asFile
-        val proguardOutputFile = proguardOutputFile.get().asFile
-        junkCodeConfig.javaGenerator?.execute(javaDir) ?: run {
+        val manifestFile = manifestOutputFile.get().asFile
+        val proguardFile = proguardOutputFile.get().asFile
+
+        if (!junkCodeConfig.generateObfuscationDictionary) {
+            JunkUtil.obfuscationDictionaryFile(proguardFile).delete()
+        }
+
+        var drawableNames: List<String> = emptyList()
+        var stringNames: List<String> = emptyList()
+        val customRes = junkCodeConfig.resGenerator != null
+        if (customRes) {
+            resDir.deleteRecursively()
+            junkCodeConfig.resGenerator?.execute(resDir)
+        } else {
+            drawableNames = JunkUtil.generateDrawableFiles(resDir, junkCodeConfig, drawableRng, writer)
+            stringNames = JunkUtil.generateStringsFile(resDir, junkCodeConfig, stringRng, writer)
+            JunkUtil.generateKeep(resDir, junkCodeConfig, writer)
+        }
+
+        val customJava = junkCodeConfig.javaGenerator != null
+        if (customJava) {
+            javaDir.deleteRecursively()
+            junkCodeConfig.javaGenerator?.execute(javaDir)
+        } else {
+            val usedLayoutTrees = mutableSetOf<String>()
             for (i in 0 until junkCodeConfig.packageCount) {
                 val packageName = junkCodeConfig.packageCreator?.let {
                     StringBuilder().apply { it.execute(Tuple2(i, this)) }.toString()
                 } ?: run {
-                    junkCodeConfig.packageBase.takeIf { it.isNotEmpty() }?.let { it + "." + JunkUtil.generateName(i) } ?: JunkUtil.generateName(i)
+                    junkCodeConfig.packageBase.takeIf { it.isNotEmpty() }
+                        ?.let { it + "." + JunkUtil.generateName(i, javaRng) }
+                        ?: JunkUtil.generateName(i, javaRng)
                 }
-                val list = JunkUtil.generateActivity(javaDir, resDir, namespace.get(), packageName, junkCodeConfig, report::record)
+                val list = JunkUtil.generateActivity(
+                    javaDir = javaDir,
+                    resDir = resDir,
+                    namespace = ns,
+                    packageName = packageName,
+                    config = junkCodeConfig,
+                    onClassWritten = report::record,
+                    usedLayoutTrees = usedLayoutTrees,
+                    drawableNames = drawableNames,
+                    stringNames = stringNames,
+                    javaRng = javaRng,
+                    layoutRng = layoutRng,
+                    writer = writer
+                )
                 activityList.addAll(list)
-                JunkUtil.generateJava(javaDir, packageName, junkCodeConfig, report::record)
+                JunkUtil.generateJava(
+                    javaDir = javaDir,
+                    packageName = packageName,
+                    config = junkCodeConfig,
+                    onClassWritten = report::record,
+                    rng = javaRng,
+                    writer = writer
+                )
                 packageList.add(packageName)
             }
-            //生成混淆文件
-            JunkUtil.generateProguard(proguardOutputFile, packageList, junkCodeConfig)
+            JunkUtil.generateProguard(proguardFile, packageList, junkCodeConfig, dictRng, writer)
         }
-        junkCodeConfig.resGenerator?.execute(resDir) ?: run {
-            JunkUtil.generateDrawableFiles(resDir, junkCodeConfig)
-            JunkUtil.generateStringsFile(resDir, junkCodeConfig)
-            JunkUtil.generateKeep(resDir, junkCodeConfig)
+
+        if (junkCodeConfig.manifestGenerator != null) {
+            manifestFile.delete()
+            junkCodeConfig.manifestGenerator?.execute(manifestFile)
+        } else {
+            JunkUtil.generateManifest(manifestFile, activityList, writer)
         }
-        junkCodeConfig.manifestGenerator?.execute(manifestOutputFile) ?: run {
-            JunkUtil.generateManifest(manifestOutputFile, activityList)
+
+        if (!customJava) {
+            writer.pruneStaleFiles(javaDir)
         }
+        if (!customRes) {
+            writer.pruneStaleFiles(resDir)
+        }
+
         report.write(javaDir, resDir, reportFile.get().asFile)
     }
 }

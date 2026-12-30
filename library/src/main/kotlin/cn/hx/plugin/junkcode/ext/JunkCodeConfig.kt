@@ -8,6 +8,7 @@ import groovy.lang.Tuple4
 import org.gradle.api.Action
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import java.io.File
 
 open class JunkCodeConfig(@get:Internal val name: String) {
@@ -50,6 +51,11 @@ open class JunkCodeConfig(@get:Internal val name: String) {
     @get:Input
     var generateObfuscationDictionary: Boolean = false
 
+    /** 可选固定随机种子；为空时按包名、变体与配置自动派生，保证同变体可复现且不同应用间差异化。 */
+    @get:Input
+    @get:Optional
+    var seed: Long? = null
+
     @get:Internal
     var typeGenerator: Action<TypeSpec.Builder>? = null
 
@@ -89,7 +95,22 @@ open class JunkCodeConfig(@get:Internal val name: String) {
     @get:Internal
     var manifestGenerator: Action<File>? = null
 
+    internal fun hasCustomCallbacks(): Boolean =
+        typeGenerator != null ||
+            methodGenerator != null ||
+            packageCreator != null ||
+            activityCreator != null ||
+            classNameCreator != null ||
+            methodNameCreator != null ||
+            drawableCreator != null ||
+            stringCreator != null ||
+            keepCreator != null ||
+            proguardCreator != null ||
+            javaGenerator != null ||
+            resGenerator != null ||
+            manifestGenerator != null
+
     override fun toString(): String {
-        return "JunkCodeConfig(name='$name', packageBase='$packageBase', packageCount=$packageCount, activityCountPerPackage=$activityCountPerPackage, excludeActivityJavaFile=$excludeActivityJavaFile, otherCountPerPackage=$otherCountPerPackage, methodCountPerClass=$methodCountPerClass, resPrefix='$resPrefix', drawableCount=$drawableCount, stringCount=$stringCount, compactDefaults=$compactDefaults, shuffleApplicationManifest=$shuffleApplicationManifest, generateObfuscationDictionary=$generateObfuscationDictionary, typeGenerator=$typeGenerator, methodGenerator=$methodGenerator, packageCreator=$packageCreator, activityCreator=$activityCreator, classNameCreator=$classNameCreator, methodNameCreator=$methodNameCreator, drawableCreator=$drawableCreator, stringCreator=$stringCreator, keepCreator=$keepCreator, proguardCreator=$proguardCreator, javaGenerator=$javaGenerator, resGenerator=$resGenerator, manifestGenerator=$manifestGenerator)"
+        return "JunkCodeConfig(name='$name', packageBase='$packageBase', packageCount=$packageCount, activityCountPerPackage=$activityCountPerPackage, excludeActivityJavaFile=$excludeActivityJavaFile, otherCountPerPackage=$otherCountPerPackage, methodCountPerClass=$methodCountPerClass, resPrefix='$resPrefix', drawableCount=$drawableCount, stringCount=$stringCount, compactDefaults=$compactDefaults, shuffleApplicationManifest=$shuffleApplicationManifest, generateObfuscationDictionary=$generateObfuscationDictionary, seed=$seed, typeGenerator=$typeGenerator, methodGenerator=$methodGenerator, packageCreator=$packageCreator, activityCreator=$activityCreator, classNameCreator=$classNameCreator, methodNameCreator=$methodNameCreator, drawableCreator=$drawableCreator, stringCreator=$stringCreator, keepCreator=$keepCreator, proguardCreator=$proguardCreator, javaGenerator=$javaGenerator, resGenerator=$resGenerator, manifestGenerator=$manifestGenerator)"
     }
 }

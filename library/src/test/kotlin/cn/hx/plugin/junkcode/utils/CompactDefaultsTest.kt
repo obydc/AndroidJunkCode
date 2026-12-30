@@ -40,9 +40,12 @@ class CompactDefaultsTest {
     private fun checkMethods(expected: Int) {
         val sources = javaDir.walkTopDown().filter { it.extension == "java" }.toList()
         assertEquals(8, sources.size)
-        val signature = Regex("""(?m)^  (?:public static )?(?:void|Date) [a-z]+\(""")
+        val signature = Regex(
+            """(?m)^  (?:(?:public|private|protected) )?(?:static )?(?:void|int|long|boolean|double|Date|String|int\[\]|List<String>|Map<String, Integer>) ([a-z]+)\("""
+        )
         for (source in sources) {
-            assertEquals(expected, signature.findAll(source.readText()).count())
+            val count = signature.findAll(source.readText()).count { it.groupValues[1] != "onCreate" }
+            assertEquals("Unexpected method count in ${source.name}", expected, count)
         }
     }
 

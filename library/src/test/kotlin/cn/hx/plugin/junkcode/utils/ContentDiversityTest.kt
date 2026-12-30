@@ -1,0 +1,384 @@
+package cn.hx.plugin.junkcode.utils
+
+import cn.hx.plugin.junkcode.ext.JunkCodeConfig
+import cn.hx.plugin.junkcode.task.GenerationReport
+import org.gradle.api.Action
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Locale
+import javax.tools.ToolProvider
+import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.random.Random
+
+class ContentDiversityTest {
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private fun runGeneration(
+        root: File,
+        namespace: String,
+        config: JunkCodeConfig,
+        writer: FileSyncWriter? = null
+    ): GenerationResult {
+        val javaDir = root.resolve("java")
+        val resDir = root.resolve("res")
+        val reportFile = root.resolve("report.md")
+        val javaRng = Random(JunkUtil.deriveSeed(namespace, config, "java"))
+        val layoutRng = Random(JunkUtil.deriveSeed(namespace, config, "layout"))
+        val drawableRng = Random(JunkUtil.deriveSeed(namespace, config, "drawable"))
+        val stringRng = Random(JunkUtil.deriveSeed(namespace, config, "string"))
+        val report = GenerationReport(config)
+        val bodies = mutableListOf<String>()
+        val recorder: (com.squareup.javapoet.TypeSpec) -> Unit = { spec ->
+            report.record(spec)
+            spec.methodSpecs
+                .filterNot { it.isConstructor || it.name == "onCreate" }
+                .forEach { bodies.add(it.code.toString()) }
+        }
+
+        val drawableNames = JunkUtil.generateDrawableFiles(resDir, config, drawableRng, writer)
+        val stringNames = JunkUtil.generateStringsFile(resDir, config, stringRng, writer)
+        JunkUtil.generateKeep(resDir, config, writer)
+
+        val usedLayoutTrees = mutableSetOf<String>()
+        val activities = mutableListOf<String>()
+        for (i in 0 until config.packageCount) {
+            val pkg = "${config.packageBase}.${JunkUtil.generateName(i, javaRng)}"
+            activities.addAll(
+                JunkUtil.generateActivity(
+                    javaDir = javaDir,
+                    resDir = resDir,
+                    namespace = namespace,
+                    packageName = pkg,
+                    config = config,
+                    onClassWritten = recorder,
+                    usedLayoutTrees = usedLayoutTrees,
+                    drawableNames = drawableNames,
+                    stringNames = stringNames,
+                    javaRng = javaRng,
+                    layoutRng = layoutRng,
+                    writer = writer
+                )
+            )
+            JunkUtil.generateJava(
+                javaDir = javaDir,
+                packageName = pkg,
+                config = config,
+                onClassWritten = recorder,
+                rng = javaRng,
+                writer = writer
+            )
+        }
+        JunkUtil.generateManifest(root.resolve("AndroidManifest.xml"), activities, writer)
+        report.write(javaDir, resDir, reportFile)
+        return GenerationResult(
+            javaDir = javaDir,
+            resDir = resDir,
+            reportText = reportFile.readText(),
+            methodBodies = bodies,
+            layoutTrees = usedLayoutTrees,
+            drawableNames = drawableNames.toSet(),
+            stringNames = stringNames.toSet()
+        )
+    }
+
+    private data class GenerationResult(
+        val javaDir: File,
+        val resDir: File,
+        val reportText: String,
+        val methodBodies: List<String>,
+        val layoutTrees: Set<String>,
+        val drawableNames: Set<String>,
+        val stringNames: Set<String>
+    )
+
+    private fun scaleConfig(variant: String, pkgBase: String, prefix: String, seed: Long? = null) =
+        JunkCodeConfig(variant).apply {
+            packageBase = pkgBase
+            packageCount = 5
+            activityCountPerPackage = 10
+            otherCountPerPackage = 20
+            methodCountPerClass = 20
+            resPrefix = prefix
+            drawableCount = 100
+            stringCount = 100
+            this.seed = seed
+        }
+
+    @Test
+    fun largeScaleDiversityAndReportMetrics() {
+        val cfg = scaleConfig("alphaRelease", "com.example.alpha.ui", "alpha_")
+        val result = runGeneration(temp.newFolder("scale"), "com.example.alpha", cfg)
+
+        assertEquals(3000, result.methodBodies.size)
+        val uniqueBodies = result.methodBodies.toSet().size
+        val methodDupRate = 100.0 * (result.methodBodies.size - uniqueBodies) / result.methodBodies.size
+        assertTrue(
+            "Expected method dup rate < 1.0%, got ${String.format(Locale.ROOT, "%.2f%%", methodDupRate)} ($uniqueBodies/${result.methodBodies.size})",
+            methodDupRate < 1.0
+        )
+        assertTrue("Report missing 0.00% layout dup rate:\n${result.reportText}", "| 布局控件树 | 50 | 50 | 0.00% |" in result.reportText)
+        assertTrue("Report missing 0.00% drawable dup rate:\n${result.reportText}", "| Drawable 文件 | 100 | 100 | 0.00% |" in result.reportText)
+
+        // 无异常抛出、无 try/catch、无控制台输出副作用
+        for (body in result.methodBodies) {
+            assertFalse("Unexpected throw in method body: $body", "throw " in body)
+            assertFalse("Unexpected try block in method body: $body", "try {" in body)
+            assertFalse("Unexpected System.out in method body: $body", "System.out" in body)
+            assertFalse("Unexpected System.err in method body: $body", "System.err" in body)
+        }
+
+        // 所有 Drawable pathData 组合唯一
+        val dbf = DocumentBuilderFactory.newInstance()
+        val drawableFiles = result.resDir.resolve("drawable").listFiles().orEmpty()
+        assertEquals(100, drawableFiles.size)
+        val pathCombos = drawableFiles.map { file ->
+            val paths = dbf.newDocumentBuilder().parse(file).getElementsByTagName("path")
+            (0 until paths.length).joinToString("||") { idx ->
+                paths.item(idx).attributes.getNamedItem("android:pathData").nodeValue
+            }
+        }.toSet()
+        assertEquals(100, pathCombos.size)
+
+        // 布局确实引用了生成的 @drawable/ 与 @string/，且全部引用真实存在
+        val drawableRef = Regex("""@drawable/([a-z0-9_]+)""")
+        val stringRef = Regex("""@string/([a-z0-9_]+)""")
+        var foundDrawableRef = false
+        var foundStringRef = false
+        for (layout in result.resDir.resolve("layout").listFiles().orEmpty()) {
+            val content = layout.readText()
+            for (m in drawableRef.findAll(content)) {
+                foundDrawableRef = true
+                assertTrue("Dangling drawable ref ${m.groupValues[1]}", m.groupValues[1] in result.drawableNames)
+            }
+            for (m in stringRef.findAll(content)) {
+                foundStringRef = true
+                assertTrue("Dangling string ref ${m.groupValues[1]}", m.groupValues[1] in result.stringNames)
+            }
+        }
+        assertTrue("Expected layouts to reference generated drawables", foundDrawableRef)
+        assertTrue("Expected layouts to reference generated strings", foundStringRef)
+    }
+
+    @Test
+    fun generatedJavaCompilesWithJavac() {
+        val root = temp.newFolder("compile")
+        val cfg = scaleConfig("demoRelease", "com.example.demo.releaseui", "demo_")
+        val result = runGeneration(root, "com.example.demo", cfg)
+
+        // 生成极简 Android stub 与 R.java（包含全部生成的 layout 与 id 常量）
+        val stubsDir = root.resolve("stubs")
+        writeStub(stubsDir, "android/os/Bundle.java", "package android.os; public class Bundle {}")
+        writeStub(
+            stubsDir,
+            "android/view/View.java",
+            "package android.view; public class View { public void setTag(Object tag) {} }"
+        )
+        writeStub(
+            stubsDir,
+            "android/app/Activity.java",
+            """
+            package android.app;
+            import android.os.Bundle;
+            import android.view.View;
+            public class Activity {
+                protected void onCreate(Bundle savedInstanceState) {}
+                public void setContentView(int layoutResID) {}
+                public View findViewById(int id) { return null; }
+            }
+            """.trimIndent()
+        )
+        val layoutNames = result.resDir.resolve("layout").listFiles().orEmpty().map { it.nameWithoutExtension }.sorted()
+        val idRegex = Regex("""@\+id/([a-z0-9_]+)""")
+        val allIds = result.resDir.resolve("layout").listFiles().orEmpty()
+            .flatMap { f -> idRegex.findAll(f.readText()).map { it.groupValues[1] }.toList() }
+            .toSortedSet()
+        val rSource = buildString {
+            appendLine("package com.example.demo;")
+            appendLine("public final class R {")
+            appendLine("    public static final class layout {")
+            layoutNames.forEachIndexed { idx, name -> appendLine("        public static final int $name = ${0x7f010000 + idx};") }
+            appendLine("    }")
+            appendLine("    public static final class id {")
+            allIds.forEachIndexed { idx, name -> appendLine("        public static final int $name = ${0x7f020000 + idx};") }
+            appendLine("    }")
+            appendLine("}")
+        }
+        writeStub(stubsDir, "com/example/demo/R.java", rSource)
+
+        val outClasses = root.resolve("classes").apply { mkdirs() }
+        val sources = (result.javaDir.walkTopDown() + stubsDir.walkTopDown())
+            .filter { it.isFile && it.extension == "java" }
+            .map { it.absolutePath }
+            .toList()
+        val compiler = ToolProvider.getSystemJavaCompiler()
+        val err = ByteArrayOutputStream()
+        val args = listOf("-encoding", "UTF-8", "-d", outClasses.absolutePath) + sources
+        val exitCode = compiler.run(null, null, err, *args.toTypedArray())
+        assertEquals("javac failed:\n${err.toString("UTF-8")}", 0, exitCode)
+    }
+
+    @Test
+    fun generatedXmlFollowsAndroidLayoutRules() {
+        val cfg = scaleConfig("release", "com.example.xmlcheck.ui", "xml_")
+        val result = runGeneration(temp.newFolder("xml"), "com.example.xmlcheck", cfg)
+        val db = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+
+        for (drawable in result.resDir.resolve("drawable").listFiles().orEmpty()) {
+            val doc = db.parse(drawable)
+            assertEquals("vector", doc.documentElement.tagName)
+        }
+        for (color in result.resDir.resolve("color").listFiles().orEmpty()) {
+            val doc = db.parse(color)
+            assertEquals("gradient", doc.documentElement.tagName)
+        }
+        for (layout in result.resDir.resolve("layout").listFiles().orEmpty()) {
+            val doc = db.parse(layout)
+            val seenIds = mutableSetOf<String>()
+            validateElement(doc.documentElement, seenIds, layout.name)
+        }
+    }
+
+    private fun validateElement(el: Element, seenIds: MutableSet<String>, layoutName: String) {
+        assertTrue(
+            "$layoutName <${el.tagName}> missing layout_width",
+            el.hasAttribute("android:layout_width")
+        )
+        assertTrue(
+            "$layoutName <${el.tagName}> missing layout_height",
+            el.hasAttribute("android:layout_height")
+        )
+        if (el.hasAttribute("android:id")) {
+            val id = el.getAttribute("android:id")
+            assertTrue("$layoutName duplicate id $id", seenIds.add(id))
+        }
+        val childElements = (0 until el.childNodes.length)
+            .map { el.childNodes.item(it) }
+            .filterIsInstance<Element>()
+        if (el.tagName == "ScrollView" || el.tagName == "HorizontalScrollView") {
+            assertEquals(
+                "$layoutName <${el.tagName}> must have exactly 1 direct child",
+                1,
+                childElements.size
+            )
+        }
+        for (child in childElements) {
+            validateElement(child, seenIds, layoutName)
+        }
+    }
+
+    @Test
+    fun reproduciblePerAppAndDifferentAcrossApps() {
+        val cfgA1 = scaleConfig("alphaRelease", "com.example.alpha.ui", "alpha_")
+        val cfgA2 = scaleConfig("alphaRelease", "com.example.alpha.ui", "alpha_")
+        val resA1 = runGeneration(temp.newFolder("a1"), "com.example.alpha", cfgA1)
+        val resA2 = runGeneration(temp.newFolder("a2"), "com.example.alpha", cfgA2)
+
+        assertEquals(snapshotFiles(resA1.javaDir), snapshotFiles(resA2.javaDir))
+        assertEquals(snapshotFiles(resA1.resDir), snapshotFiles(resA2.resDir))
+
+        val cfgB = scaleConfig("betaRelease", "com.example.beta.ui", "beta_")
+        val resB = runGeneration(temp.newFolder("b"), "com.example.beta", cfgB)
+
+        val bodySetA = resA1.methodBodies.toSet()
+        val bodySetB = resB.methodBodies.toSet()
+        val bodyOverlap = bodySetA.intersect(bodySetB).size
+        assertTrue("Expected low method overlap across apps, got $bodyOverlap", bodyOverlap < 50)
+        val layoutOverlap = resA1.layoutTrees.intersect(resB.layoutTrees).size
+        assertTrue(
+            "Expected low layout tree overlap across apps, got $layoutOverlap",
+            layoutOverlap < 5
+        )
+        val gradA = resA1.resDir.resolve("color").listFiles()!!.single().readText()
+        val gradB = resB.resDir.resolve("color").listFiles()!!.single().readText()
+        assertNotEquals("Expected distinct shared gradients across apps", gradA, gradB)
+
+        // 同一应用修改 seed 产生不同内容
+        val cfgASeed = scaleConfig("alphaRelease", "com.example.alpha.ui", "alpha_", seed = 20261230L)
+        val resASeed = runGeneration(temp.newFolder("a_seed"), "com.example.alpha", cfgASeed)
+        assertNotEquals(resA1.layoutTrees, resASeed.layoutTrees)
+        assertNotEquals(gradA, resASeed.resDir.resolve("color").listFiles()!!.single().readText())
+    }
+
+    @Test
+    fun incrementalWriterSkipsUnchangedAndPrunesStale() {
+        val dir = temp.newFolder("inc")
+        val keepFile = dir.resolve("sub/keep.java")
+        val staleFile = dir.resolve("old/stale.java")
+
+        val writer1 = FileSyncWriter()
+        writer1.writeText(keepFile, "class Keep {}")
+        writer1.writeText(staleFile, "class Stale {}")
+        assertTrue(keepFile.isFile)
+        assertTrue(staleFile.isFile)
+
+        val oldTime = 1_700_000_000_000L
+        assertTrue(keepFile.setLastModified(oldTime))
+
+        val writer2 = FileSyncWriter()
+        writer2.writeText(keepFile, "class Keep {}")
+        writer2.pruneStaleFiles(dir)
+
+        assertEquals("Unchanged file must not be rewritten", oldTime, keepFile.lastModified())
+        assertFalse("Stale file must be deleted", staleFile.exists())
+        assertFalse("Empty stale directory must be deleted", staleFile.parentFile.exists())
+    }
+
+    @Test
+    fun customCallbacksTakePriorityAndAreDetected() {
+        assertFalse(JunkCodeConfig("release").hasCustomCallbacks())
+        assertTrue(JunkCodeConfig("release").apply { methodGenerator = Action {} }.hasCustomCallbacks())
+        assertTrue(JunkCodeConfig("release").apply { typeGenerator = Action {} }.hasCustomCallbacks())
+        assertTrue(JunkCodeConfig("release").apply { activityCreator = Action {} }.hasCustomCallbacks())
+        assertTrue(JunkCodeConfig("release").apply { drawableCreator = Action {} }.hasCustomCallbacks())
+        assertTrue(JunkCodeConfig("release").apply { stringCreator = Action {} }.hasCustomCallbacks())
+        assertTrue(JunkCodeConfig("release").apply { javaGenerator = Action {} }.hasCustomCallbacks())
+        assertTrue(JunkCodeConfig("release").apply { resGenerator = Action {} }.hasCustomCallbacks())
+        assertTrue(JunkCodeConfig("release").apply { manifestGenerator = Action {} }.hasCustomCallbacks())
+
+        val cfg = JunkCodeConfig("release").apply {
+            packageBase = "com.example.custom"
+            packageCount = 1
+            activityCountPerPackage = 1
+            otherCountPerPackage = 1
+            methodCountPerClass = 3
+            drawableCount = 2
+            stringCount = 2
+            stringCreator = Action { args ->
+                args.v2.append("custom_str_").append(args.v1)
+                args.v3.append("val_").append(args.v1)
+            }
+            drawableCreator = Action { args ->
+                args.v2.append("custom_drw_").append(args.v1)
+                args.v3.append("<shape />")
+            }
+        }
+        val res = runGeneration(temp.newFolder("custom"), "com.example.custom", cfg)
+        assertTrue(res.drawableNames.isEmpty())
+        assertTrue(res.stringNames.isEmpty())
+        assertEquals(setOf("custom_drw_0.xml", "custom_drw_1.xml"), res.resDir.resolve("drawable").listFiles()!!.map { it.name }.toSet())
+        val stringsXml = res.resDir.resolve("values/strings.xml").readText()
+        assertTrue("custom_str_0" in stringsXml && "custom_str_1" in stringsXml)
+    }
+
+    private fun writeStub(root: File, relativePath: String, content: String) {
+        val file = root.resolve(relativePath)
+        file.parentFile.mkdirs()
+        file.writeText(content)
+    }
+
+    private fun snapshotFiles(dir: File): Map<String, String> =
+        dir.walkTopDown()
+            .filter { it.isFile }
+            .sortedBy { it.relativeTo(dir).invariantSeparatorsPath }
+            .associate { it.relativeTo(dir).invariantSeparatorsPath to it.readText() }
+}
