@@ -28,7 +28,7 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
     abstract val namespace: Property<String>
 
     @get:Input
-    val generatorVersion: Int = 4
+    val generatorVersion: Int = 5
 
     @get:OutputDirectory
     abstract val javaOutputDir: DirectoryProperty

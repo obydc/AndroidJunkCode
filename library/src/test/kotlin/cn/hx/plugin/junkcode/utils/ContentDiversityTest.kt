@@ -14,7 +14,9 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
+import javax.imageio.ImageIO
 import javax.tools.ToolProvider
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.random.Random
@@ -137,17 +139,32 @@ class ContentDiversityTest {
             assertFalse("Unexpected System.err in method body: $body", "System.err" in body)
         }
 
-        // 所有 Drawable pathData 组合唯一
+        // 所有 Drawable 按 50/50 拆分：50 个 XML pathData 组合唯一 + 50 个合法且哈希唯一的 PNG
         val dbf = DocumentBuilderFactory.newInstance()
         val drawableFiles = result.resDir.resolve("drawable").listFiles().orEmpty()
         assertEquals(100, drawableFiles.size)
-        val pathCombos = drawableFiles.map { file ->
+        val xmlDrawables = drawableFiles.filter { it.extension == "xml" }
+        val pngDrawables = drawableFiles.filter { it.extension == "png" }
+        assertEquals(50, xmlDrawables.size)
+        assertEquals(50, pngDrawables.size)
+        val pathCombos = xmlDrawables.map { file ->
             val paths = dbf.newDocumentBuilder().parse(file).getElementsByTagName("path")
             (0 until paths.length).joinToString("||") { idx ->
                 paths.item(idx).attributes.getNamedItem("android:pathData").nodeValue
             }
         }.toSet()
-        assertEquals(100, pathCombos.size)
+        assertEquals(50, pathCombos.size)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val pngHashes = pngDrawables.map { file ->
+            val img = ImageIO.read(file)
+            assertTrue("Failed to decode PNG ${file.name}", img != null && img.width in 24..64 && img.height in 24..64)
+            digest.digest(file.readBytes()).toList()
+        }.toSet()
+        assertEquals(50, pngHashes.size)
+        assertTrue(
+            "Report missing XML/PNG breakdown:\n${result.reportText}",
+            "XML 矢量 50 个、PNG 位图 50 个（PNG 不同内容 50 个，重复率 0.00%）" in result.reportText
+        )
 
         // 布局确实引用了生成的 @drawable/ 与 @string/，且全部引用真实存在
         val drawableRef = Regex("""@drawable/([a-z0-9_]+)""")
@@ -234,8 +251,14 @@ class ContentDiversityTest {
         val db = DocumentBuilderFactory.newInstance().newDocumentBuilder()
 
         for (drawable in result.resDir.resolve("drawable").listFiles().orEmpty()) {
-            val doc = db.parse(drawable)
-            assertEquals("vector", doc.documentElement.tagName)
+            if (drawable.extension == "xml") {
+                val doc = db.parse(drawable)
+                assertEquals("vector", doc.documentElement.tagName)
+            } else {
+                assertEquals("png", drawable.extension)
+                val img = ImageIO.read(drawable)
+                assertTrue("Invalid PNG ${drawable.name}", img != null && img.width in 24..64 && img.height in 24..64)
+            }
         }
         for (color in result.resDir.resolve("color").listFiles().orEmpty()) {
             val doc = db.parse(color)
@@ -412,6 +435,71 @@ class ContentDiversityTest {
             rulesA.resolveSibling("dict.txt").readText(),
             rulesB.resolveSibling("dict.txt").readText()
         )
+    }
+
+    @Test
+    fun splitsDrawablesFiftyFiftyWithCompactValidPngs() {
+        val expectations = listOf(0 to (0 to 0), 1 to (1 to 0), 2 to (1 to 1), 3 to (2 to 1), 600 to (300 to 300))
+        val digest = MessageDigest.getInstance("SHA-256")
+        for ((total, counts) in expectations) {
+            val (expectedXml, expectedPng) = counts
+            val dir = temp.newFolder("split_$total")
+            val cfg = JunkCodeConfig("splitRelease").apply {
+                resPrefix = "s_"
+                drawableCount = total
+            }
+            val names = JunkUtil.generateDrawableFiles(dir, cfg, Random(JunkUtil.deriveSeed("com.example.split", cfg, "drawable")))
+            assertEquals(total, names.size)
+            val all = dir.resolve("drawable").listFiles().orEmpty()
+            assertEquals(total, all.size)
+            val xmls = all.filter { it.extension == "xml" }
+            val pngs = all.filter { it.extension == "png" }
+            assertEquals("total=$total xml", expectedXml, xmls.size)
+            assertEquals("total=$total png", expectedPng, pngs.size)
+            val colorFiles = dir.resolve("color").listFiles().orEmpty()
+            assertEquals("total=$total shared gradient", if (expectedXml > 1) 1 else 0, colorFiles.size)
+
+            if (total == 600) {
+                val totalBytes = pngs.sumOf { it.length() }
+                println("Generated 300 PNGs total size: $totalBytes bytes (avg ${totalBytes / 300} bytes)")
+                assertTrue("Expected 300 PNGs < 512 KB, got $totalBytes bytes", totalBytes < 512 * 1024L)
+                val pixelHashes = pngs.map { file ->
+                    val img = ImageIO.read(file)
+                    assertTrue("Invalid PNG ${file.name}", img != null && img.width in 24..64 && img.height in 24..64)
+                    val pixels = img.getRGB(0, 0, img.width, img.height, null, 0, img.width)
+                    digest.update(img.width.toByte())
+                    digest.update(img.height.toByte())
+                    for (px in pixels) {
+                        digest.update((px shr 16).toByte())
+                        digest.update((px shr 8).toByte())
+                        digest.update(px.toByte())
+                    }
+                    digest.digest().toList()
+                }.toSet()
+                assertEquals(300, pixelHashes.size)
+
+                // 跨应用差异化 + 同应用可复现
+                val dirAgain = temp.newFolder("split_600_again")
+                JunkUtil.generateDrawableFiles(dirAgain, cfg, Random(JunkUtil.deriveSeed("com.example.split", cfg, "drawable")))
+                val pngMap1 = pngs.associate { it.name to it.readBytes().toList() }
+                val pngMap2 = dirAgain.resolve("drawable").listFiles().orEmpty()
+                    .filter { it.extension == "png" }.associate { it.name to it.readBytes().toList() }
+                assertEquals(pngMap1, pngMap2)
+
+                val cfgOther = JunkCodeConfig("splitRelease").apply {
+                    resPrefix = "s_"
+                    drawableCount = 600
+                }
+                val dirOther = temp.newFolder("split_600_other")
+                JunkUtil.generateDrawableFiles(dirOther, cfgOther, Random(JunkUtil.deriveSeed("com.example.other", cfgOther, "drawable")))
+                val otherHashes = dirOther.resolve("drawable").listFiles().orEmpty()
+                    .filter { it.extension == "png" }
+                    .map { digest.digest(it.readBytes()).toList() }
+                    .toSet()
+                val rawHashes = pngs.map { digest.digest(it.readBytes()).toList() }.toSet()
+                assertTrue("Expected distinct PNGs across apps", rawHashes.intersect(otherHashes).isEmpty())
+            }
+        }
     }
 
     private fun writeStub(root: File, relativePath: String, content: String) {

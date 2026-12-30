@@ -288,7 +288,9 @@ object JunkUtil {
         }
 
         val prefix = config.resPrefix.lowercase(Locale.getDefault())
-        val gradientName = if (config.compactDefaults && config.drawableCount > 1) {
+        val pngCount = config.drawableCount / 2
+        val vectorCount = config.drawableCount - pngCount
+        val gradientName = if (config.compactDefaults && vectorCount > 1) {
             val name = "${prefix}android_junk_code_gradient"
             writeString(File(resDir, "color/$name.xml"), DrawableGenerator.generateGradientResource(rng), writer)
             name
@@ -298,9 +300,15 @@ object JunkUtil {
         val names = ArrayList<String>(config.drawableCount)
         for (i in 0 until config.drawableCount) {
             val drawableName = "${prefix}${generateName(i, rng)}"
-            val drawableFile = File(resDir, "drawable/${drawableName}.xml")
-            val drawableStr = DrawableGenerator.generateVectorDrawable(rng, gradientName)
-            writeString(drawableFile, drawableStr, writer)
+            if (i % 2 == 0) {
+                val drawableFile = File(resDir, "drawable/${drawableName}.xml")
+                val drawableStr = DrawableGenerator.generateVectorDrawable(rng, gradientName)
+                writeString(drawableFile, drawableStr, writer)
+            } else {
+                val pngFile = File(resDir, "drawable/${drawableName}.png")
+                val pngBytes = PngGenerator.generatePng(rng)
+                writeBytes(pngFile, pngBytes, writer)
+            }
             names.add(drawableName)
         }
         return names
@@ -446,6 +454,17 @@ object JunkUtil {
         }
         val outputPath = outputDirectory.resolve(javaFile.typeSpec.name + ".java")
         writeString(outputPath.toFile(), javaFile.toString(), writer)
+    }
+
+    private fun writeBytes(file: File, data: ByteArray, writer: FileSyncWriter?) {
+        if (writer != null) {
+            writer.writeBytes(file, data)
+        } else {
+            if (!file.parentFile.isDirectory) {
+                Files.createDirectories(file.parentFile.toPath())
+            }
+            file.writeBytes(data)
+        }
     }
 
     private fun writeString(file: File, data: String, writer: FileSyncWriter?) {

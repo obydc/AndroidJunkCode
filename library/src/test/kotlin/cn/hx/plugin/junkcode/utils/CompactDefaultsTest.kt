@@ -54,8 +54,14 @@ class CompactDefaultsTest {
         generate(config("debug").apply { compactDefaults = false })
         checkMethods(20)
         assertEquals(4, files("layout").size)
-        assertEquals(3, files("drawable").size)
-        assertTrue(files("drawable").all { "<gradient" in it.readText() })
+        val drawables = files("drawable")
+        assertEquals(3, drawables.size)
+        val xmlFiles = drawables.filter { it.extension == "xml" }
+        val pngFiles = drawables.filter { it.extension == "png" }
+        assertEquals(2, xmlFiles.size)
+        assertEquals(1, pngFiles.size)
+        assertTrue(xmlFiles.all { "<gradient" in it.readText() })
+        assertTrue(pngFiles.single().readBytes().take(8) == listOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
         assertTrue(files("color").isEmpty())
     }
 
@@ -73,8 +79,13 @@ class CompactDefaultsTest {
         val color = files("color").single()
         val xml = DocumentBuilderFactory.newInstance().newDocumentBuilder()
         assertEquals("gradient", xml.parse(color).documentElement.tagName)
-        assertEquals(3, files("drawable").size)
-        for (vector in files("drawable")) {
+        val drawables = files("drawable")
+        assertEquals(3, drawables.size)
+        val xmlFiles = drawables.filter { it.extension == "xml" }
+        val pngFiles = drawables.filter { it.extension == "png" }
+        assertEquals(2, xmlFiles.size)
+        assertEquals(1, pngFiles.size)
+        for (vector in xmlFiles) {
             val path = xml.parse(vector).getElementsByTagName("path").item(0)
             assertEquals("@color/${color.nameWithoutExtension}", path.attributes.getNamedItem("android:fillColor").nodeValue)
         }

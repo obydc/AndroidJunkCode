@@ -64,6 +64,9 @@ internal class GenerationReport(private val config: JunkCodeConfig) {
         }.toSet()
         val digest = MessageDigest.getInstance("SHA-256")
         val images = drawables.map { digest.digest(it.readBytes()).toList() }.toSet()
+        val xmlCount = drawables.count { it.extension.equals("xml", ignoreCase = true) }
+        val pngFiles = drawables.filter { it.extension.equals("png", ignoreCase = true) }
+        val uniquePngs = pngFiles.map { digest.digest(it.readBytes()).toList() }.toSet()
         file.parentFile.mkdirs()
         file.writeText(buildString {
             appendLine("# ${config.name} 生成结果")
@@ -79,6 +82,10 @@ internal class GenerationReport(private val config: JunkCodeConfig) {
             if (customJava) appendLine("自定义 Java 生成器未通过 JavaPoet 采集，方法不计入统计。")
             appendLine("方法按方法体文本比较，排除构造方法和 onCreate。布局按标签、层级及顺序比较，忽略属性。")
             appendLine("仅统计 layout 和 drawable 主目录。Drawable 按文件内容比较。每种内容首次出现不算重复。")
+            if (pngFiles.isNotEmpty()) {
+                val pngRate = String.format(Locale.ROOT, "%.2f%%", 100.0 * (pngFiles.size - uniquePngs.size) / pngFiles.size)
+                appendLine("其中 Drawable 主目录含 XML 矢量 $xmlCount 个、PNG 位图 ${pngFiles.size} 个（PNG 不同内容 ${uniquePngs.size} 个，重复率 $pngRate）。")
+            }
         })
     }
 

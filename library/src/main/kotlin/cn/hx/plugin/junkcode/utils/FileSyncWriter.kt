@@ -13,13 +13,16 @@ class FileSyncWriter {
     private val createdDirs = mutableSetOf<Path>()
 
     fun writeText(file: File, content: String) {
+        writeBytes(file, content.toByteArray(Charsets.UTF_8))
+    }
+
+    fun writeBytes(file: File, bytes: ByteArray) {
         if (file.isDirectory) {
             // 与原有写入失败行为一致：目标是目录时直接触发 IOException。
-            file.writeText(content)
+            file.writeBytes(bytes)
             return
         }
         val path = file.toPath().toAbsolutePath().normalize()
-        val bytes = content.toByteArray(Charsets.UTF_8)
         if (file.isFile && file.length() == bytes.size.toLong()) {
             val existing = Files.readAllBytes(path)
             if (existing.contentEquals(bytes)) {
