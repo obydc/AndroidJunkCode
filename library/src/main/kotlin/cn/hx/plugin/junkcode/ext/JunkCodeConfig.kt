@@ -38,7 +38,7 @@ open class JunkCodeConfig(@get:Internal val name: String) {
     @get:Input
     var stringCount: Int = 0
 
-    /** 默认精简内置模板。需要逐类生成时可按变体关闭，不改变自定义回调的执行次数。 */
+    /** 只控制内置 Vector 的渐变复用，不影响类、方法、布局和主资源的数量。 */
     @get:Input
     var compactDefaults: Boolean = true
 

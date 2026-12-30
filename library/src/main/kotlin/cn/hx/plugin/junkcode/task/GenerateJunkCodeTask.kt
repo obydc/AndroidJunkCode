@@ -37,6 +37,9 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
     @get:OutputFile
     abstract val proguardOutputFile: RegularFileProperty
 
+    @get:OutputFile
+    abstract val reportFile: RegularFileProperty
+
     @get:Optional
     @get:OutputFile
     val obfuscationDictionaryFile: File?
@@ -52,6 +55,14 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
 
     @TaskAction
     fun taskAction() {
+        val junkCodeConfig = config.get()
+        require(listOf(junkCodeConfig.packageCount, junkCodeConfig.activityCountPerPackage,
+            junkCodeConfig.otherCountPerPackage, junkCodeConfig.methodCountPerClass,
+            junkCodeConfig.drawableCount, junkCodeConfig.stringCount).all { it >= 0 }) {
+            "生成数量不能为负值"
+        }
+        val report = GenerationReport(junkCodeConfig)
+        reportFile.get().asFile.delete()
         javaOutputDir.get().asFile.deleteRecursively()
         resOutputDir.get().asFile.deleteRecursively()
         manifestOutputFile.get().asFile.delete()
@@ -59,7 +70,6 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
         JunkUtil.obfuscationDictionaryFile(proguardOutputFile.get().asFile).delete()
         packageList.clear()
         activityList.clear()
-        val junkCodeConfig = config.get()
         val javaDir = javaOutputDir.get().asFile
         val resDir = resOutputDir.get().asFile
         val manifestOutputFile = manifestOutputFile.get().asFile
@@ -71,9 +81,9 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
                 } ?: run {
                     junkCodeConfig.packageBase.takeIf { it.isNotEmpty() }?.let { it + "." + JunkUtil.generateName(i) } ?: JunkUtil.generateName(i)
                 }
-                val list = JunkUtil.generateActivity(javaDir, resDir, namespace.get(), packageName, junkCodeConfig)
+                val list = JunkUtil.generateActivity(javaDir, resDir, namespace.get(), packageName, junkCodeConfig, report::record)
                 activityList.addAll(list)
-                JunkUtil.generateJava(javaDir, packageName, junkCodeConfig)
+                JunkUtil.generateJava(javaDir, packageName, junkCodeConfig, report::record)
                 packageList.add(packageName)
             }
             //生成混淆文件
@@ -87,5 +97,6 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
         junkCodeConfig.manifestGenerator?.execute(manifestOutputFile) ?: run {
             JunkUtil.generateManifest(manifestOutputFile, activityList)
         }
+        report.write(javaDir, resDir, reportFile.get().asFile)
     }
 }

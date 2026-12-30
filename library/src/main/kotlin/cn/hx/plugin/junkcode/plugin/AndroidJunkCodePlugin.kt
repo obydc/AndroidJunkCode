@@ -49,6 +49,7 @@ class AndroidJunkCodePlugin : Plugin<Project> {
                     ) { task ->
                         task.config.set(junkCodeConfig)
                         task.namespace.set(variant.namespace)
+                        task.reportFile.set(layout.buildDirectory.file("reports/androidJunkCode/$variantName.md"))
                         task.javaOutputDir.set(junkCodeOutDir.map { it.dir("java") })
                         task.resOutputDir.set(junkCodeOutDir.map { it.dir("res") })
                         task.manifestOutputFile.set(junkCodeOutDir.map { it.file("AndroidManifest.xml") })

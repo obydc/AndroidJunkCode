@@ -37,24 +37,19 @@ class CompactDefaultsTest {
 
     private fun files(dir: String) = resDir.resolve(dir).listFiles().orEmpty().toList()
 
-    private fun checkMethods(vararg expected: Int) {
+    private fun checkMethods(expected: Int) {
         val sources = javaDir.walkTopDown().filter { it.extension == "java" }.toList()
         assertEquals(8, sources.size)
         val signature = Regex("""(?m)^  (?:public static )?(?:void|Date) [a-z]+\(""")
-        for (group in sources.groupBy { it.parentFile to it.name.endsWith("Activity.java") }.values) {
-            assertEquals(expected.sorted(), group.map { signature.findAll(it.readText()).count() }.sorted())
-            if (0 in expected) {
-                val base = group.single { signature.containsMatchIn(it.readText()) }
-                val child = group.single { it != base }
-                assertTrue("extends ${base.nameWithoutExtension} {" in child.readText())
-            }
+        for (source in sources) {
+            assertEquals(expected, signature.findAll(source.readText()).count())
         }
     }
 
     @Test
     fun debugCanOptOutPerVariant() {
         generate(config("debug").apply { compactDefaults = false })
-        checkMethods(20, 20)
+        checkMethods(20)
         assertEquals(4, files("layout").size)
         assertEquals(3, files("drawable").size)
         assertTrue(files("drawable").all { "<gradient" in it.readText() })
@@ -62,13 +57,16 @@ class CompactDefaultsTest {
     }
 
     @Test
-    fun releaseSharesOnlyTheDefaultResourcesAcrossPackages() {
+    fun releasePreservesCountsAndOnlySharesGradient() {
         generate(config("release"))
-        checkMethods(5, 0)
-        val layout = files("layout").single().nameWithoutExtension
+        checkMethods(20)
+        val layouts = files("layout").map { it.nameWithoutExtension }.toSet()
+        assertEquals(4, layouts.size)
         val activities = javaDir.walkTopDown().filter { it.name.endsWith("Activity.java") }.toList()
         assertEquals(4, activities.size)
-        assertEquals(2, activities.count { "R.layout.$layout)" in it.readText() })
+        for (name in layouts) {
+            assertEquals(1, activities.count { "R.layout.$name)" in it.readText() })
+        }
         val color = files("color").single()
         val xml = DocumentBuilderFactory.newInstance().newDocumentBuilder()
         assertEquals("gradient", xml.parse(color).documentElement.tagName)
@@ -130,7 +128,7 @@ class CompactDefaultsTest {
         }
         generate(config)
         assertEquals(8 * 20, calls)
-        checkMethods(20, 20)
+        checkMethods(20)
         assertEquals(4, files("layout").size)
     }
 
