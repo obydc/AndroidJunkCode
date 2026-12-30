@@ -11,7 +11,7 @@ import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import java.io.File
 
-open class JunkCodeConfig(@get:Internal val name: String) {
+open class JunkCodeConfig(@get:Input val name: String) {
     @get:Input
     var packageBase: String = ""
 

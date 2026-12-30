@@ -370,6 +370,50 @@ class ContentDiversityTest {
         assertTrue("custom_str_0" in stringsXml && "custom_str_1" in stringsXml)
     }
 
+    @Test
+    fun variantNameIsCacheInputAndDifferentiatesSameModuleFlavors() {
+        val getName = JunkCodeConfig::class.java.getMethod("getName")
+        assertTrue(
+            "JunkCodeConfig.name must be annotated @get:Input for Gradle Build Cache isolation",
+            getName.isAnnotationPresent(org.gradle.api.tasks.Input::class.java)
+        )
+        assertFalse(
+            "JunkCodeConfig.name must not be annotated @get:Internal",
+            getName.isAnnotationPresent(org.gradle.api.tasks.Internal::class.java)
+        )
+
+        val cfgA = scaleConfig("flavorARelease", "com.example.shared.ui", "shared_").apply {
+            generateObfuscationDictionary = true
+        }
+        val cfgB = scaleConfig("flavorBRelease", "com.example.shared.ui", "shared_").apply {
+            generateObfuscationDictionary = true
+        }
+        assertNotEquals(
+            JunkUtil.deriveSeed("com.example.shared", cfgA, "java"),
+            JunkUtil.deriveSeed("com.example.shared", cfgB, "java")
+        )
+        assertNotEquals(
+            JunkUtil.deriveSeed("com.example.shared", cfgA, "dict"),
+            JunkUtil.deriveSeed("com.example.shared", cfgB, "dict")
+        )
+
+        val rootA = temp.newFolder("flavorA")
+        val rootB = temp.newFolder("flavorB")
+        val resA = runGeneration(rootA, "com.example.shared", cfgA)
+        val resB = runGeneration(rootB, "com.example.shared", cfgB)
+        assertTrue(resA.reportText.startsWith("# flavorARelease 生成结果"))
+        assertTrue(resB.reportText.startsWith("# flavorBRelease 生成结果"))
+
+        val rulesA = rootA.resolve("proguard-rules.pro")
+        val rulesB = rootB.resolve("proguard-rules.pro")
+        JunkUtil.generateProguard(rulesA, listOf("com.example.shared.ui"), cfgA, Random(JunkUtil.deriveSeed("com.example.shared", cfgA, "dict")))
+        JunkUtil.generateProguard(rulesB, listOf("com.example.shared.ui"), cfgB, Random(JunkUtil.deriveSeed("com.example.shared", cfgB, "dict")))
+        assertNotEquals(
+            rulesA.resolveSibling("dict.txt").readText(),
+            rulesB.resolveSibling("dict.txt").readText()
+        )
+    }
+
     private fun writeStub(root: File, relativePath: String, content: String) {
         val file = root.resolve(relativePath)
         file.parentFile.mkdirs()
