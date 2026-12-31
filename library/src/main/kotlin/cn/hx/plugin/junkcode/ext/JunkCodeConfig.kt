@@ -51,6 +51,10 @@ open class JunkCodeConfig(@get:Input val name: String) {
     @get:Input
     var generateObfuscationDictionary: Boolean = false
 
+    /** 是否在生成的混淆规则中写入变体专属的 -renamesourcefileattribute。 */
+    @get:Input
+    var renameSourceFileAttribute: Boolean = false
+
     /** 可选固定随机种子；为空时按包名、变体与配置自动派生，保证同变体可复现且不同应用间差异化。 */
     @get:Input
     @get:Optional
@@ -111,6 +115,6 @@ open class JunkCodeConfig(@get:Input val name: String) {
             manifestGenerator != null
 
     override fun toString(): String {
-        return "JunkCodeConfig(name='$name', packageBase='$packageBase', packageCount=$packageCount, activityCountPerPackage=$activityCountPerPackage, excludeActivityJavaFile=$excludeActivityJavaFile, otherCountPerPackage=$otherCountPerPackage, methodCountPerClass=$methodCountPerClass, resPrefix='$resPrefix', drawableCount=$drawableCount, stringCount=$stringCount, compactDefaults=$compactDefaults, shuffleApplicationManifest=$shuffleApplicationManifest, generateObfuscationDictionary=$generateObfuscationDictionary, seed=$seed, typeGenerator=$typeGenerator, methodGenerator=$methodGenerator, packageCreator=$packageCreator, activityCreator=$activityCreator, classNameCreator=$classNameCreator, methodNameCreator=$methodNameCreator, drawableCreator=$drawableCreator, stringCreator=$stringCreator, keepCreator=$keepCreator, proguardCreator=$proguardCreator, javaGenerator=$javaGenerator, resGenerator=$resGenerator, manifestGenerator=$manifestGenerator)"
+        return "JunkCodeConfig(name='$name', packageBase='$packageBase', packageCount=$packageCount, activityCountPerPackage=$activityCountPerPackage, excludeActivityJavaFile=$excludeActivityJavaFile, otherCountPerPackage=$otherCountPerPackage, methodCountPerClass=$methodCountPerClass, resPrefix='$resPrefix', drawableCount=$drawableCount, stringCount=$stringCount, compactDefaults=$compactDefaults, shuffleApplicationManifest=$shuffleApplicationManifest, generateObfuscationDictionary=$generateObfuscationDictionary, renameSourceFileAttribute=$renameSourceFileAttribute, seed=$seed, typeGenerator=$typeGenerator, methodGenerator=$methodGenerator, packageCreator=$packageCreator, activityCreator=$activityCreator, classNameCreator=$classNameCreator, methodNameCreator=$methodNameCreator, drawableCreator=$drawableCreator, stringCreator=$stringCreator, keepCreator=$keepCreator, proguardCreator=$proguardCreator, javaGenerator=$javaGenerator, resGenerator=$resGenerator, manifestGenerator=$manifestGenerator)"
     }
 }

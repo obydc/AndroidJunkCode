@@ -48,14 +48,16 @@ internal object LayoutGenerator {
         val usedIds: MutableSet<String>,
         val viewIds: MutableList<String>,
         val drawableNames: List<String>,
-        val stringNames: List<String>
+        val stringNames: List<String>,
+        val valuesPalette: ValuesPalette
     )
 
     fun generate(
         random: Random,
         usedTreeSignatures: MutableSet<String> = mutableSetOf(),
         drawableNames: List<String> = emptyList(),
-        stringNames: List<String> = emptyList()
+        stringNames: List<String> = emptyList(),
+        valuesPalette: ValuesPalette = ValuesPalette()
     ): GeneratedLayout {
         var attempt = 0
         while (attempt < 64) {
@@ -75,7 +77,8 @@ internal object LayoutGenerator {
                 usedIds = mutableSetOf(),
                 viewIds = mutableListOf(),
                 drawableNames = drawableNames,
-                stringNames = stringNames
+                stringNames = stringNames,
+                valuesPalette = valuesPalette
             )
             val counter = IntArray(1)
             val targetNodes = random.nextInt(minNodes, maxNodes + 1)
@@ -204,7 +207,14 @@ internal object LayoutGenerator {
             attrs.add("android:orientation" to if (random.nextBoolean()) "vertical" else "horizontal")
         }
 
-        applySpacingAttrs(attrs, tag, isRoot, random)
+        applySpacingAttrs(attrs, tag, isRoot, ctx)
+
+        if (!isRoot && tag in setOf("LinearLayout", "RelativeLayout", "FrameLayout")
+            && ctx.valuesPalette.containerStyleNames.isNotEmpty() && random.nextInt(10) < 4
+        ) {
+            val styleName = ctx.valuesPalette.containerStyleNames[random.nextInt(ctx.valuesPalette.containerStyleNames.size)]
+            attrs.add("style" to "@style/$styleName")
+        }
 
         if (tag != "Space" && random.nextInt(4) == 0) {
             attrs.add("android:background" to resolveBackgroundAttr(ctx))
@@ -212,14 +222,18 @@ internal object LayoutGenerator {
 
         when (tag) {
             "TextView", "Button", "CheckBox", "Switch", "ToggleButton", "RadioButton" -> {
+                if (ctx.valuesPalette.textStyleNames.isNotEmpty() && random.nextInt(10) < 4) {
+                    val styleName = ctx.valuesPalette.textStyleNames[random.nextInt(ctx.valuesPalette.textStyleNames.size)]
+                    attrs.add("style" to "@style/$styleName")
+                }
                 if (random.nextInt(3) != 0) {
                     attrs.add("android:text" to resolveStringAttr(ctx, includeSuffix = true))
                 }
                 if (random.nextBoolean()) {
-                    attrs.add("android:textSize" to "${random.nextInt(11, 20)}sp")
+                    attrs.add("android:textSize" to resolveTextSizeAttr(ctx))
                 }
                 if (random.nextBoolean()) {
-                    attrs.add("android:textColor" to randomColor(random))
+                    attrs.add("android:textColor" to resolveColorAttr(ctx))
                 }
                 if (tag == "TextView" && random.nextBoolean()) {
                     attrs.add("android:gravity" to GRAVITIES[random.nextInt(GRAVITIES.size)])
@@ -273,14 +287,42 @@ internal object LayoutGenerator {
         attrs: MutableList<Pair<String, String>>,
         tag: String,
         isRoot: Boolean,
-        random: Random
+        ctx: AttrContext
     ) {
+        val random = ctx.random
         if ((isRoot || tag.endsWith("Layout")) && random.nextInt(3) == 0) {
-            attrs.add("android:padding" to "${random.nextInt(2, 20)}dp")
+            attrs.add("android:padding" to resolveDimenAttr(ctx, 2, 20))
         }
         if (!isRoot && tag != "Space" && tag != "TableRow" && random.nextInt(5) == 0) {
-            attrs.add("android:layout_marginTop" to "${random.nextInt(2, 16)}dp")
+            attrs.add("android:layout_marginTop" to resolveDimenAttr(ctx, 2, 16))
         }
+    }
+
+    private fun resolveDimenAttr(ctx: AttrContext, minDp: Int, maxDpExclusive: Int): String {
+        val random = ctx.random
+        val dimens = ctx.valuesPalette.dimenNames
+        if (dimens.isNotEmpty() && random.nextInt(10) < 7) {
+            return "@dimen/${dimens[random.nextInt(dimens.size)]}"
+        }
+        return "${random.nextInt(minDp, maxDpExclusive)}dp"
+    }
+
+    private fun resolveTextSizeAttr(ctx: AttrContext): String {
+        val random = ctx.random
+        val sizes = ctx.valuesPalette.textSizeNames
+        if (sizes.isNotEmpty() && random.nextInt(10) < 7) {
+            return "@dimen/${sizes[random.nextInt(sizes.size)]}"
+        }
+        return "${random.nextInt(11, 20)}sp"
+    }
+
+    private fun resolveColorAttr(ctx: AttrContext): String {
+        val random = ctx.random
+        val colors = ctx.valuesPalette.colorNames
+        if (colors.isNotEmpty() && random.nextInt(10) < 7) {
+            return "@color/${colors[random.nextInt(colors.size)]}"
+        }
+        return randomColor(random)
     }
 
     private fun resolveStringAttr(ctx: AttrContext, includeSuffix: Boolean): String {
@@ -295,10 +337,10 @@ internal object LayoutGenerator {
 
     private fun resolveBackgroundAttr(ctx: AttrContext): String {
         val random = ctx.random
-        if (ctx.drawableNames.isNotEmpty() && random.nextInt(10) < 6) {
+        if (ctx.drawableNames.isNotEmpty() && random.nextInt(10) < 5) {
             return resolveDrawableRef(ctx.drawableNames, random)
         }
-        return randomColor(random)
+        return resolveColorAttr(ctx)
     }
 
     private fun resolveDrawableRef(drawableNames: List<String>, random: Random): String {

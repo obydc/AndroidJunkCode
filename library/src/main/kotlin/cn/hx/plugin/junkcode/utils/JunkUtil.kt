@@ -41,6 +41,7 @@ object JunkUtil {
             append(config.drawableCount).append('|')
             append(config.stringCount).append('|')
             append(config.compactDefaults).append('|')
+            append(config.renameSourceFileAttribute).append('|')
             append(config.seed ?: "auto").append('|')
             append(salt)
         }
@@ -104,10 +105,13 @@ object JunkUtil {
         stringNames: List<String> = emptyList(),
         javaRng: Random = random,
         layoutRng: Random = random,
-        writer: FileSyncWriter? = null
+        writer: FileSyncWriter? = null,
+        valuesPalette: ValuesPalette = ValuesPalette(),
+        callableTargets: MutableList<CallableTarget> = mutableListOf()
     ): List<String> {
         val activityList = mutableListOf<String>()
         val useDefaultCode = config.typeGenerator == null && config.methodGenerator == null
+        val enableDagCalls = useDefaultCode && config.classNameCreator == null && config.methodNameCreator == null
         val rClass = ClassName.get(namespace, "R")
 
         for (i in 0 until config.activityCountPerPackage) {
@@ -134,7 +138,8 @@ object JunkUtil {
                     drawableNames = drawableNames,
                     stringNames = stringNames,
                     rng = layoutRng,
-                    writer = writer
+                    writer = writer,
+                    valuesPalette = valuesPalette
                 )
             }
             if (!config.excludeActivityJavaFile) {
@@ -167,8 +172,27 @@ object JunkUtil {
                         .addStatement("$viewVar.setTag(\$S)", MethodCodeGenerator.randomSafeLiteral(javaRng))
                         .endControlFlow()
                 }
+                if (enableDagCalls && callableTargets.isNotEmpty()) {
+                    val callCount = javaRng.nextInt(1, 3)
+                    repeat(callCount) {
+                        val target = MethodCodeGenerator.pickCallTarget(callableTargets, maxDepth = 1, random = javaRng)
+                        if (target != null) {
+                            MethodCodeGenerator.emitCallStatement(onCreateBuilder, target, javaRng)
+                        }
+                    }
+                }
                 typeBuilder.addMethod(onCreateBuilder.build())
-                addMethods(typeBuilder, config, fields, javaRng)
+                addMethods(
+                    type = typeBuilder,
+                    config = config,
+                    fields = fields,
+                    rng = javaRng,
+                    packageName = packageName,
+                    className = className,
+                    callableTargets = if (enableDagCalls) callableTargets else null,
+                    maxCallDepth = 1,
+                    collectForDag = false
+                )
                 val javaFile = JavaFile.builder(packageName, typeBuilder.build()).build()
                 writeJavaToFile(javaDir, javaFile, writer)
                 onClassWritten(javaFile.typeSpec)
@@ -188,9 +212,11 @@ object JunkUtil {
         config: JunkCodeConfig,
         onClassWritten: (TypeSpec) -> Unit = {},
         rng: Random = random,
-        writer: FileSyncWriter? = null
+        writer: FileSyncWriter? = null,
+        callableTargets: MutableList<CallableTarget> = mutableListOf()
     ) {
         val useDefaultCode = config.typeGenerator == null && config.methodGenerator == null
+        val enableDagCalls = useDefaultCode && config.classNameCreator == null && config.methodNameCreator == null
         for (i in 0 until config.otherCountPerPackage) {
             val className = config.classNameCreator?.let {
                 StringBuilder().apply {
@@ -210,7 +236,17 @@ object JunkUtil {
             } else {
                 emptyList()
             }
-            addMethods(typeBuilder, config, fields, rng)
+            addMethods(
+                type = typeBuilder,
+                config = config,
+                fields = fields,
+                rng = rng,
+                packageName = packageName,
+                className = className,
+                callableTargets = if (enableDagCalls) callableTargets else null,
+                maxCallDepth = 0,
+                collectForDag = enableDagCalls
+            )
             val javaFile = JavaFile.builder(packageName, typeBuilder.build()).build()
             writeJavaToFile(javaDir, javaFile, writer)
             onClassWritten(javaFile.typeSpec)
@@ -222,20 +258,64 @@ object JunkUtil {
         type: TypeSpec.Builder,
         config: JunkCodeConfig,
         fields: List<MethodCodeGenerator.FieldInfo>,
-        rng: Random
+        rng: Random,
+        packageName: String,
+        className: String,
+        callableTargets: MutableList<CallableTarget>?,
+        maxCallDepth: Int,
+        collectForDag: Boolean
     ) {
         config.typeGenerator?.let {
             it.execute(type)
             return
         }
+        val newTargets = mutableListOf<CallableTarget>()
+        val callBudget = if (callableTargets != null && callableTargets.any { it.depth <= maxCallDepth }) {
+            minOf(config.methodCountPerClass, rng.nextInt(1, 3))
+        } else {
+            0
+        }
+        var callsEmitted = 0
         for (index in 0 until config.methodCountPerClass) {
             val name = config.methodNameCreator?.let { creator ->
                 StringBuilder().apply { creator.execute(Tuple2(index, this)) }.toString()
             } ?: generateName(index, rng)
             val method = MethodSpec.methodBuilder(name)
-            config.methodGenerator?.execute(method)
-                ?: MethodCodeGenerator.populateMethod(method, rng, fields)
+            val customGen = config.methodGenerator
+            if (customGen != null) {
+                customGen.execute(method)
+            } else {
+                val needPublic = collectForDag && newTargets.isEmpty() && index == 0
+                val callTarget = if (callableTargets != null && callsEmitted < callBudget) {
+                    callsEmitted++
+                    MethodCodeGenerator.pickCallTarget(callableTargets, maxCallDepth, rng)
+                } else {
+                    null
+                }
+                val meta = MethodCodeGenerator.populateMethod(
+                    methodBuilder = method,
+                    random = rng,
+                    fields = fields,
+                    ensurePublic = needPublic,
+                    callTarget = callTarget
+                )
+                if (collectForDag && meta.isPublic && meta.depth <= 1 && newTargets.size < 2) {
+                    newTargets.add(
+                        CallableTarget(
+                            packageName = packageName,
+                            className = className,
+                            methodName = name,
+                            isStatic = meta.isStatic,
+                            paramKinds = meta.paramKinds,
+                            depth = meta.depth
+                        )
+                    )
+                }
+            }
             type.addMethod(method.build())
+        }
+        if (callableTargets != null && newTargets.isNotEmpty()) {
+            callableTargets.addAll(newTargets)
         }
     }
 
@@ -250,17 +330,35 @@ object JunkUtil {
         drawableNames: List<String> = emptyList(),
         stringNames: List<String> = emptyList(),
         rng: Random = random,
-        writer: FileSyncWriter? = null
+        writer: FileSyncWriter? = null,
+        valuesPalette: ValuesPalette = ValuesPalette()
     ): GeneratedLayout {
         val layoutFile = File(resDir, "layout/${layoutName}.xml")
         val generated = LayoutGenerator.generate(
             random = rng,
             usedTreeSignatures = usedTreeSignatures,
             drawableNames = drawableNames,
-            stringNames = stringNames
+            stringNames = stringNames,
+            valuesPalette = valuesPalette
         )
         writeString(layoutFile, generated.xml, writer)
         return generated
+    }
+
+    /**
+     * 生成 values 颜色、尺寸和样式资源文件（仅当配置了 Activity 时产出）。
+     */
+    @JvmOverloads
+    fun generateValuesFiles(
+        resDir: File,
+        config: JunkCodeConfig,
+        rng: Random = random,
+        writer: FileSyncWriter? = null
+    ): ValuesPalette {
+        if (config.packageCount * config.activityCountPerPackage <= 0) {
+            return ValuesPalette()
+        }
+        return ValuesGenerator.generate(resDir, config.resPrefix, rng, writer)
     }
 
     /**
@@ -372,7 +470,7 @@ object JunkUtil {
             val keepName = "android_junk_code_keep"
             val keepFile = File(resDir, "raw/${keepName}.xml")
             val keepContent = "<resources xmlns:tools=\"http://schemas.android.com/tools\"\n" +
-                "    tools:keep=\"@layout/${config.resPrefix}*, @drawable/${config.resPrefix}*, @string/${config.resPrefix}*\" />\n"
+                "    tools:keep=\"@layout/${config.resPrefix}*, @drawable/${config.resPrefix}*, @string/${config.resPrefix}*, @color/${config.resPrefix}*, @dimen/${config.resPrefix}*, @style/${config.resPrefix}*\" />\n"
             writeString(keepFile, keepContent, writer)
         }
     }
@@ -425,6 +523,9 @@ object JunkUtil {
                 appendLine("-obfuscationdictionary $OBFUSCATION_DICTIONARY_FILE_NAME")
                 appendLine("-classobfuscationdictionary $OBFUSCATION_DICTIONARY_FILE_NAME")
                 appendLine("-packageobfuscationdictionary $OBFUSCATION_DICTIONARY_FILE_NAME")
+            }
+            if (config.renameSourceFileAttribute) {
+                appendLine("-renamesourcefileattribute ${generateName(0, rng).capitalizeCompat()}")
             }
             append(rules)
         }

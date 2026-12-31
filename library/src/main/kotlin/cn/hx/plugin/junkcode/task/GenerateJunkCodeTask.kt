@@ -1,8 +1,10 @@
 package cn.hx.plugin.junkcode.task
 
 import cn.hx.plugin.junkcode.ext.JunkCodeConfig
+import cn.hx.plugin.junkcode.utils.CallableTarget
 import cn.hx.plugin.junkcode.utils.FileSyncWriter
 import cn.hx.plugin.junkcode.utils.JunkUtil
+import cn.hx.plugin.junkcode.utils.ValuesPalette
 import groovy.lang.Tuple2
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
@@ -28,7 +30,7 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
     abstract val namespace: Property<String>
 
     @get:Input
-    val generatorVersion: Int = 5
+    val generatorVersion: Int = 6
 
     @get:OutputDirectory
     abstract val javaOutputDir: DirectoryProperty
@@ -88,6 +90,7 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
         val layoutRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "layout"))
         val drawableRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "drawable"))
         val stringRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "string"))
+        val valuesRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "values"))
         val dictRng = Random(JunkUtil.deriveSeed(ns, junkCodeConfig, "dict"))
 
         val writer = FileSyncWriter()
@@ -106,6 +109,7 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
 
         var drawableNames: List<String> = emptyList()
         var stringNames: List<String> = emptyList()
+        var valuesPalette = ValuesPalette()
         val customRes = junkCodeConfig.resGenerator != null
         if (customRes) {
             resDir.deleteRecursively()
@@ -113,6 +117,7 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
         } else {
             drawableNames = JunkUtil.generateDrawableFiles(resDir, junkCodeConfig, drawableRng, writer)
             stringNames = JunkUtil.generateStringsFile(resDir, junkCodeConfig, stringRng, writer)
+            valuesPalette = JunkUtil.generateValuesFiles(resDir, junkCodeConfig, valuesRng, writer)
             JunkUtil.generateKeep(resDir, junkCodeConfig, writer)
         }
 
@@ -122,6 +127,7 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
             junkCodeConfig.javaGenerator?.execute(javaDir)
         } else {
             val usedLayoutTrees = mutableSetOf<String>()
+            val callableTargets = mutableListOf<CallableTarget>()
             for (i in 0 until junkCodeConfig.packageCount) {
                 val packageName = junkCodeConfig.packageCreator?.let {
                     StringBuilder().apply { it.execute(Tuple2(i, this)) }.toString()
@@ -130,6 +136,15 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
                         ?.let { it + "." + JunkUtil.generateName(i, javaRng) }
                         ?: JunkUtil.generateName(i, javaRng)
                 }
+                JunkUtil.generateJava(
+                    javaDir = javaDir,
+                    packageName = packageName,
+                    config = junkCodeConfig,
+                    onClassWritten = report::record,
+                    rng = javaRng,
+                    writer = writer,
+                    callableTargets = callableTargets
+                )
                 val list = JunkUtil.generateActivity(
                     javaDir = javaDir,
                     resDir = resDir,
@@ -142,17 +157,11 @@ abstract class GenerateJunkCodeTask : DefaultTask() {
                     stringNames = stringNames,
                     javaRng = javaRng,
                     layoutRng = layoutRng,
-                    writer = writer
+                    writer = writer,
+                    valuesPalette = valuesPalette,
+                    callableTargets = callableTargets
                 )
                 activityList.addAll(list)
-                JunkUtil.generateJava(
-                    javaDir = javaDir,
-                    packageName = packageName,
-                    config = junkCodeConfig,
-                    onClassWritten = report::record,
-                    rng = javaRng,
-                    writer = writer
-                )
                 packageList.add(packageName)
             }
             JunkUtil.generateProguard(proguardFile, packageList, junkCodeConfig, dictRng, writer)

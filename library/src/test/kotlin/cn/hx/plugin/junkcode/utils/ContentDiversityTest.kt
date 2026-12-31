@@ -38,6 +38,7 @@ class ContentDiversityTest {
         val layoutRng = Random(JunkUtil.deriveSeed(namespace, config, "layout"))
         val drawableRng = Random(JunkUtil.deriveSeed(namespace, config, "drawable"))
         val stringRng = Random(JunkUtil.deriveSeed(namespace, config, "string"))
+        val valuesRng = Random(JunkUtil.deriveSeed(namespace, config, "values"))
         val report = GenerationReport(config)
         val bodies = mutableListOf<String>()
         val recorder: (com.squareup.javapoet.TypeSpec) -> Unit = { spec ->
@@ -49,12 +50,23 @@ class ContentDiversityTest {
 
         val drawableNames = JunkUtil.generateDrawableFiles(resDir, config, drawableRng, writer)
         val stringNames = JunkUtil.generateStringsFile(resDir, config, stringRng, writer)
+        val valuesPalette = JunkUtil.generateValuesFiles(resDir, config, valuesRng, writer)
         JunkUtil.generateKeep(resDir, config, writer)
 
         val usedLayoutTrees = mutableSetOf<String>()
+        val callableTargets = mutableListOf<CallableTarget>()
         val activities = mutableListOf<String>()
         for (i in 0 until config.packageCount) {
             val pkg = "${config.packageBase}.${JunkUtil.generateName(i, javaRng)}"
+            JunkUtil.generateJava(
+                javaDir = javaDir,
+                packageName = pkg,
+                config = config,
+                onClassWritten = recorder,
+                rng = javaRng,
+                writer = writer,
+                callableTargets = callableTargets
+            )
             activities.addAll(
                 JunkUtil.generateActivity(
                     javaDir = javaDir,
@@ -68,16 +80,10 @@ class ContentDiversityTest {
                     stringNames = stringNames,
                     javaRng = javaRng,
                     layoutRng = layoutRng,
-                    writer = writer
+                    writer = writer,
+                    valuesPalette = valuesPalette,
+                    callableTargets = callableTargets
                 )
-            )
-            JunkUtil.generateJava(
-                javaDir = javaDir,
-                packageName = pkg,
-                config = config,
-                onClassWritten = recorder,
-                rng = javaRng,
-                writer = writer
             )
         }
         JunkUtil.generateManifest(root.resolve("AndroidManifest.xml"), activities, writer)
@@ -89,7 +95,9 @@ class ContentDiversityTest {
             methodBodies = bodies,
             layoutTrees = usedLayoutTrees,
             drawableNames = drawableNames.toSet(),
-            stringNames = stringNames.toSet()
+            stringNames = stringNames.toSet(),
+            valuesPalette = valuesPalette,
+            callableTargets = callableTargets
         )
     }
 
@@ -100,7 +108,9 @@ class ContentDiversityTest {
         val methodBodies: List<String>,
         val layoutTrees: Set<String>,
         val drawableNames: Set<String>,
-        val stringNames: Set<String>
+        val stringNames: Set<String>,
+        val valuesPalette: ValuesPalette,
+        val callableTargets: List<CallableTarget>
     )
 
     private fun scaleConfig(variant: String, pkgBase: String, prefix: String, seed: Long? = null) =
@@ -166,11 +176,20 @@ class ContentDiversityTest {
             "XML 矢量 50 个、PNG 位图 50 个（PNG 不同内容 50 个，重复率 0.00%）" in result.reportText
         )
 
-        // 布局确实引用了生成的 @drawable/ 与 @string/，且全部引用真实存在
-        val drawableRef = Regex("""@drawable/([a-z0-9_]+)""")
-        val stringRef = Regex("""@string/([a-z0-9_]+)""")
+        // 布局确实引用了生成的 @drawable/、@string/、@color/、@dimen/、@style/，且全部引用真实存在
+        val drawableRef = Regex("""@drawable/([a-zA-Z0-9_]+)""")
+        val stringRef = Regex("""@string/([a-zA-Z0-9_]+)""")
+        val colorRef = Regex("""@color/([a-zA-Z0-9_]+)""")
+        val dimenRef = Regex("""@dimen/([a-zA-Z0-9_]+)""")
+        val styleRef = Regex("""style="@style/([a-zA-Z0-9_]+)"""")
+        val allColors = result.valuesPalette.colorNames.toSet()
+        val allDimens = (result.valuesPalette.dimenNames + result.valuesPalette.textSizeNames).toSet()
+        val allStyles = (result.valuesPalette.textStyleNames + result.valuesPalette.containerStyleNames).toSet()
         var foundDrawableRef = false
         var foundStringRef = false
+        var foundColorRef = false
+        var foundDimenRef = false
+        var foundStyleRef = false
         for (layout in result.resDir.resolve("layout").listFiles().orEmpty()) {
             val content = layout.readText()
             for (m in drawableRef.findAll(content)) {
@@ -181,9 +200,38 @@ class ContentDiversityTest {
                 foundStringRef = true
                 assertTrue("Dangling string ref ${m.groupValues[1]}", m.groupValues[1] in result.stringNames)
             }
+            for (m in colorRef.findAll(content)) {
+                foundColorRef = true
+                assertTrue("Dangling color ref ${m.groupValues[1]}", m.groupValues[1] in allColors)
+            }
+            for (m in dimenRef.findAll(content)) {
+                foundDimenRef = true
+                assertTrue("Dangling dimen ref ${m.groupValues[1]}", m.groupValues[1] in allDimens)
+            }
+            for (m in styleRef.findAll(content)) {
+                foundStyleRef = true
+                assertTrue("Dangling style ref ${m.groupValues[1]}", m.groupValues[1] in allStyles)
+            }
         }
         assertTrue("Expected layouts to reference generated drawables", foundDrawableRef)
         assertTrue("Expected layouts to reference generated strings", foundStringRef)
+        assertTrue("Expected layouts to reference generated colors", foundColorRef)
+        assertTrue("Expected layouts to reference generated dimens", foundDimenRef)
+        assertTrue("Expected layouts to reference generated styles", foundStyleRef)
+
+        // DAG 调用链校验：目标最大深度 <= 1，且绝大多数普通类具有入边调用
+        assertTrue("Expected callable targets to be collected", result.callableTargets.isNotEmpty())
+        assertTrue(
+            "Expected all callable targets depth <= 1",
+            result.callableTargets.all { it.depth <= 1 }
+        )
+        val classesWithTarget = result.callableTargets.groupBy { "${it.packageName}.${it.className}" }
+        assertEquals(100, classesWithTarget.size)
+        val coveredClasses = classesWithTarget.count { (_, targets) -> targets.any { it.inDegree > 0 } }
+        assertTrue(
+            "Expected > 80% normal classes to have incoming calls, got $coveredClasses/${classesWithTarget.size}",
+            coveredClasses > 80
+        )
     }
 
     @Test
@@ -500,6 +548,53 @@ class ContentDiversityTest {
                 assertTrue("Expected distinct PNGs across apps", rawHashes.intersect(otherHashes).isEmpty())
             }
         }
+    }
+
+    @Test
+    fun valuesResourcesAndRenameSourceFileAttribute() {
+        val dir = temp.newFolder("values_check")
+        val cfg = scaleConfig("alphaRelease", "com.example.alpha.ui", "alpha_")
+        val res = runGeneration(dir, "com.example.alpha", cfg)
+        val db = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        val colorsXml = res.resDir.resolve("values/alpha_junk_colors.xml")
+        val dimensXml = res.resDir.resolve("values/alpha_junk_dimens.xml")
+        val stylesXml = res.resDir.resolve("values/alpha_junk_styles.xml")
+        assertTrue(colorsXml.isFile && dimensXml.isFile && stylesXml.isFile)
+        assertEquals("resources", db.parse(colorsXml).documentElement.tagName)
+        assertEquals("resources", db.parse(dimensXml).documentElement.tagName)
+        val stylesText = stylesXml.readText()
+        assertEquals("resources", db.parse(stylesXml).documentElement.tagName)
+        val allColors = res.valuesPalette.colorNames.toSet()
+        val allDimens = (res.valuesPalette.dimenNames + res.valuesPalette.textSizeNames).toSet()
+        Regex("""@color/([a-zA-Z0-9_]+)""").findAll(stylesText).forEach {
+            assertTrue("Dangling color in styles: ${it.groupValues[1]}", it.groupValues[1] in allColors)
+        }
+        Regex("""@dimen/([a-zA-Z0-9_]+)""").findAll(stylesText).forEach {
+            assertTrue("Dangling dimen in styles: ${it.groupValues[1]}", it.groupValues[1] in allDimens)
+        }
+
+        // keep.xml 包含 color/dimen/style
+        val keepXml = res.resDir.resolve("raw/android_junk_code_keep.xml").readText()
+        assertTrue("@color/alpha_*" in keepXml && "@dimen/alpha_*" in keepXml && "@style/alpha_*" in keepXml)
+
+        // renameSourceFileAttribute 默认关闭，开启后按变体确定性输出不同值
+        val pgOff = dir.resolve("off/proguard-rules.pro")
+        JunkUtil.generateProguard(pgOff, listOf("com.example.alpha.ui"), cfg)
+        assertFalse("-renamesourcefileattribute" in pgOff.readText())
+
+        val cfgOnA = scaleConfig("alphaRelease", "com.example.alpha.ui", "alpha_").apply {
+            renameSourceFileAttribute = true
+        }
+        val cfgOnB = scaleConfig("betaRelease", "com.example.beta.ui", "beta_").apply {
+            renameSourceFileAttribute = true
+        }
+        val pgOnA = dir.resolve("onA/proguard-rules.pro")
+        val pgOnB = dir.resolve("onB/proguard-rules.pro")
+        JunkUtil.generateProguard(pgOnA, listOf("com.example.alpha.ui"), cfgOnA, Random(JunkUtil.deriveSeed("com.example.alpha", cfgOnA, "dict")))
+        JunkUtil.generateProguard(pgOnB, listOf("com.example.beta.ui"), cfgOnB, Random(JunkUtil.deriveSeed("com.example.beta", cfgOnB, "dict")))
+        val lineA = pgOnA.readLines().single { it.startsWith("-renamesourcefileattribute ") }
+        val lineB = pgOnB.readLines().single { it.startsWith("-renamesourcefileattribute ") }
+        assertNotEquals(lineA, lineB)
     }
 
     private fun writeStub(root: File, relativePath: String, content: String) {

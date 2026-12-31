@@ -14,6 +14,18 @@ import java.util.Locale
 import javax.lang.model.element.Modifier
 import kotlin.random.Random
 
+enum class CallParamKind { INT, LONG, STRING, BOOLEAN, DOUBLE, INT_ARRAY }
+
+data class CallableTarget(
+    val packageName: String,
+    val className: String,
+    val methodName: String,
+    val isStatic: Boolean,
+    val paramKinds: List<CallParamKind>,
+    val depth: Int,
+    var inDegree: Int = 0
+)
+
 internal object MethodCodeGenerator {
     private const val TEMPLATE_COUNT = 16
     private val LOWERCASE = "abcdefghijklmnopqrstuvwxyz".toCharArray()
@@ -49,8 +61,13 @@ internal object MethodCodeGenerator {
     enum class FieldKind { INT, LONG, BOOLEAN, STRING }
     data class FieldInfo(val name: String, val kind: FieldKind)
 
-    private enum class ParamKind { INT, LONG, STRING, BOOLEAN, DOUBLE, INT_ARRAY }
-    private data class ParamInfo(val name: String, val kind: ParamKind)
+    private data class ParamInfo(val name: String, val kind: CallParamKind)
+    internal data class GeneratedMethodMeta(
+        val isPublic: Boolean,
+        val isStatic: Boolean,
+        val paramKinds: List<CallParamKind>,
+        val depth: Int
+    )
 
     fun randomIdentifier(
         random: Random,
@@ -113,20 +130,68 @@ internal object MethodCodeGenerator {
         return fields
     }
 
+    fun pickCallTarget(
+        candidates: List<CallableTarget>,
+        maxDepth: Int,
+        random: Random
+    ): CallableTarget? {
+        val eligible = candidates.filter { it.depth <= maxDepth }
+        if (eligible.isEmpty()) return null
+        val zeroInDegree = eligible.filter { it.inDegree == 0 }
+        val pool = if (zeroInDegree.isNotEmpty()) {
+            zeroInDegree
+        } else {
+            val minDeg = eligible.minOf { it.inDegree }
+            eligible.filter { it.inDegree == minDeg }
+        }
+        val chosen = pool[random.nextInt(pool.size)]
+        chosen.inDegree++
+        return chosen
+    }
+
+    fun emitCallStatement(
+        method: MethodSpec.Builder,
+        target: CallableTarget,
+        random: Random
+    ) {
+        val targetClass = ClassName.get(target.packageName, target.className)
+        val args = target.paramKinds.joinToString(", ") { kind ->
+            when (kind) {
+                CallParamKind.INT -> random.nextInt(-50, 200).toString()
+                CallParamKind.LONG -> "${random.nextInt(1, 5000)}L"
+                CallParamKind.STRING -> "\"${randomSafeLiteral(random)}\""
+                CallParamKind.BOOLEAN -> random.nextBoolean().toString()
+                CallParamKind.DOUBLE -> String.format(Locale.ROOT, "%.2f", random.nextDouble(-20.0, 80.0))
+                CallParamKind.INT_ARRAY -> "new int[]{${List(random.nextInt(1, 4)) { random.nextInt(-20, 50) }.joinToString(", ")}}"
+            }
+        }
+        if (target.isStatic) {
+            method.addStatement("\$T.\$L($args)", targetClass, target.methodName)
+        } else {
+            method.addStatement("new \$T().\$L($args)", targetClass, target.methodName)
+        }
+    }
+
     fun populateMethod(
         methodBuilder: MethodSpec.Builder,
         random: Random,
-        fields: List<FieldInfo>
-    ) {
-        val modifiers = pickModifiers(random)
+        fields: List<FieldInfo>,
+        ensurePublic: Boolean = false,
+        callTarget: CallableTarget? = null
+    ): GeneratedMethodMeta {
+        val modifiers = if (ensurePublic) pickPublicModifiers(random) else pickModifiers(random)
         if (modifiers.isNotEmpty()) {
             methodBuilder.addModifiers(*modifiers)
         }
+        val isPublic = Modifier.PUBLIC in modifiers
         val isStatic = Modifier.STATIC in modifiers
         val usableFields = if (isStatic) emptyList() else fields
 
         val used = usableFields.map { it.name }.toMutableSet()
         val params = addRandomParams(methodBuilder, random, used)
+        if (callTarget != null) {
+            emitCallStatement(methodBuilder, callTarget, random)
+        }
         val template = random.nextInt(TEMPLATE_COUNT)
 
         when (template) {
@@ -147,7 +212,16 @@ internal object MethodCodeGenerator {
             14 -> buildCharCountLoop(methodBuilder, random, used, params, usableFields)
             else -> buildStringFormatJoin(methodBuilder, random, used, params, usableFields)
         }
+        return GeneratedMethodMeta(
+            isPublic = isPublic,
+            isStatic = isStatic,
+            paramKinds = params.map { it.kind },
+            depth = if (callTarget != null) callTarget.depth + 1 else 0
+        )
     }
+
+    private fun pickPublicModifiers(random: Random): Array<Modifier> =
+        if (random.nextBoolean()) arrayOf(Modifier.PUBLIC) else arrayOf(Modifier.PUBLIC, Modifier.STATIC)
 
     private fun pickModifiers(random: Random): Array<Modifier> {
         return when (random.nextInt(6)) {
@@ -169,14 +243,14 @@ internal object MethodCodeGenerator {
         val params = mutableListOf<ParamInfo>()
         repeat(count) {
             val name = randomIdentifier(random, used, 3, 7)
-            val kind = ParamKind.values()[random.nextInt(ParamKind.values().size)]
+            val kind = CallParamKind.values()[random.nextInt(CallParamKind.values().size)]
             val type: TypeName = when (kind) {
-                ParamKind.INT -> TypeName.INT
-                ParamKind.LONG -> TypeName.LONG
-                ParamKind.STRING -> ClassName.get(String::class.java)
-                ParamKind.BOOLEAN -> TypeName.BOOLEAN
-                ParamKind.DOUBLE -> TypeName.DOUBLE
-                ParamKind.INT_ARRAY -> ArrayTypeName.of(TypeName.INT)
+                CallParamKind.INT -> TypeName.INT
+                CallParamKind.LONG -> TypeName.LONG
+                CallParamKind.STRING -> ClassName.get(String::class.java)
+                CallParamKind.BOOLEAN -> TypeName.BOOLEAN
+                CallParamKind.DOUBLE -> TypeName.DOUBLE
+                CallParamKind.INT_ARRAY -> ArrayTypeName.of(TypeName.INT)
             }
             methodBuilder.addParameter(type, name)
             params.add(ParamInfo(name, kind))
@@ -203,12 +277,12 @@ internal object MethodCodeGenerator {
     }
 
     private fun paramToInt(p: ParamInfo): String = when (p.kind) {
-        ParamKind.INT -> "(${p.name} & 0x3ff)"
-        ParamKind.LONG -> "(int) (${p.name} & 0x3ffL)"
-        ParamKind.STRING -> "(${p.name} != null ? ${p.name}.length() : 0)"
-        ParamKind.BOOLEAN -> "(${p.name} ? ${1} : ${0})"
-        ParamKind.DOUBLE -> "(int) Math.round(Math.max(-1000.0, Math.min(1000.0, ${p.name})))"
-        ParamKind.INT_ARRAY -> "(${p.name} != null ? ${p.name}.length : 0)"
+        CallParamKind.INT -> "(${p.name} & 0x3ff)"
+        CallParamKind.LONG -> "(int) (${p.name} & 0x3ffL)"
+        CallParamKind.STRING -> "(${p.name} != null ? ${p.name}.length() : 0)"
+        CallParamKind.BOOLEAN -> "(${p.name} ? ${1} : ${0})"
+        CallParamKind.DOUBLE -> "(int) Math.round(Math.max(-1000.0, Math.min(1000.0, ${p.name})))"
+        CallParamKind.INT_ARRAY -> "(${p.name} != null ? ${p.name}.length : 0)"
     }
 
     private fun fieldToInt(f: FieldInfo): String = when (f.kind) {
@@ -412,7 +486,7 @@ internal object MethodCodeGenerator {
         val num = random.nextInt(1, 999)
         method.addStatement("\$T $sbName = new \$T()", StringBuilder::class.java, StringBuilder::class.java)
         method.addStatement("$sbName.append(\$S).append(\"_$num\")", part1)
-        val strParam = params.firstOrNull { it.kind == ParamKind.STRING }
+        val strParam = params.firstOrNull { it.kind == CallParamKind.STRING }
         if (strParam != null) {
             method.beginControlFlow("if (${strParam.name} != null)")
                 .addStatement("$sbName.append('-').append(${strParam.name})")
@@ -451,7 +525,7 @@ internal object MethodCodeGenerator {
         method.beginControlFlow("for (int $idx = 0; $idx < $arr.length; $idx++)")
             .addStatement("$arr[$idx] = $idx * $mul + $add")
             .endControlFlow()
-        val arrParam = params.firstOrNull { it.kind == ParamKind.INT_ARRAY }
+        val arrParam = params.firstOrNull { it.kind == CallParamKind.INT_ARRAY }
         if (arrParam != null) {
             method.beginControlFlow("if (${arrParam.name} != null && ${arrParam.name}.length > 0)")
                 .addStatement("$arr[0] = ${arrParam.name}[0]")
@@ -493,7 +567,7 @@ internal object MethodCodeGenerator {
         repeat(random.nextInt(2, 5)) {
             method.addStatement("$listName.add(\$S)", randomSafeLiteral(random))
         }
-        val strParam = params.firstOrNull { it.kind == ParamKind.STRING }
+        val strParam = params.firstOrNull { it.kind == CallParamKind.STRING }
         if (strParam != null) {
             method.beginControlFlow("if (${strParam.name} != null && !${strParam.name}.isEmpty())")
                 .addStatement("$listName.add(${strParam.name})")
@@ -537,7 +611,7 @@ internal object MethodCodeGenerator {
             while (!keys.add(k)) { k = randomSafeLiteral(random) }
             method.addStatement("$mapName.put(\$S, ${random.nextInt(1, 300)})", k)
         }
-        val strParam = params.firstOrNull { it.kind == ParamKind.STRING }
+        val strParam = params.firstOrNull { it.kind == CallParamKind.STRING }
         if (strParam != null) {
             method.beginControlFlow("if (${strParam.name} != null)")
                 .addStatement("$mapName.put(${strParam.name}, ${strParam.name}.length())")
@@ -624,7 +698,7 @@ internal object MethodCodeGenerator {
     ) {
         val src = randomIdentifier(random, used)
         val out = randomIdentifier(random, used)
-        val strParam = params.firstOrNull { it.kind == ParamKind.STRING }
+        val strParam = params.firstOrNull { it.kind == CallParamKind.STRING }
         val fallback = "  ${randomSafeLiteral(random)}  "
         if (strParam != null) {
             method.addStatement("\$T $src = ${strParam.name} != null ? ${strParam.name} : \$S", String::class.java, fallback)
